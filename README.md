@@ -196,6 +196,19 @@ The API is also available directly at **http://localhost:8000/docs** (Swagger UI
 
 ---
 
+## Kubernetes (Helm)
+
+Deploy **narratible** on Kubernetes using the Helm chart published to GHCR OCI:
+
+```bash
+helm upgrade --install narratible oci://ghcr.io/ckchessmaster/charts/narratible \
+  --namespace narratible --create-namespace
+```
+
+See [charts/narratible/README.md](charts/narratible/README.md) for GPU node prerequisites (including GTX 1080 Ti / Pascal `sm_61` 3.5 GB vGPU notes), node taints/tolerations, Longhorn PVC configuration, and ingress examples.
+
+---
+
 
 
 | Engine | Quality | Speed | Requires |

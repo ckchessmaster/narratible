@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "narratible.fullname" . }}-backend
+  labels:
+    {{- include "narratible.labels" . | nindent 4 }}
+    {{- include "narratible.backend.selectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.backend.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "narratible.backend.selectorLabels" . | nindent 4 }}
