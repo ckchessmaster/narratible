@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { X, Copy, Layers, Loader2, CheckCircle2 } from 'lucide-react'
+import { X, Layers, Loader2, CheckCircle2 } from 'lucide-react'
 import { propagateLayout } from '../api'
 
 export default function LayoutPropagateModal({

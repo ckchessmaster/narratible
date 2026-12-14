@@ -29,7 +29,6 @@ import {
   getProject,
   getChapters,
   saveChapters,
-  getModernizationEval,
   getModernizationProfiles,
 } from '../api'
 import BookDetailsModal from './BookDetailsModal'
@@ -93,11 +92,13 @@ export default function Step2Editor({
   const resizeStartWidthRef = useRef(620)
 
   // Auto-collapse outline when inspector is open to give maximum reading & inspection space
-  useEffect(() => {
+  const [prevInspectorOpen, setPrevInspectorOpen] = useState(inspectorOpen)
+  if (inspectorOpen !== prevInspectorOpen) {
+    setPrevInspectorOpen(inspectorOpen)
     if (inspectorOpen) {
       setOutlineCollapsed(true)
     }
-  }, [inspectorOpen])
+  }
 
   const handleResizerMouseDown = useCallback((e) => {
     e.preventDefault()
@@ -120,7 +121,9 @@ export default function Step2Editor({
       setIsResizing(false)
       try {
         localStorage.setItem('echo_scribe_inspector_width', String(inspectorWidth))
-      } catch {}
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
     }
 
     window.addEventListener('mousemove', handleMouseMove)
@@ -143,7 +146,6 @@ export default function Step2Editor({
   }, [])
 
   // Modernization
-  const [modernizationEval, setModernizationEval] = useState(null)
   const [modernizationProfiles, setModernizationProfiles] = useState([])
 
   // Undo history for destructive operations (merge, split, bulk delete)
@@ -181,10 +183,9 @@ export default function Step2Editor({
     Promise.all([
       getProject(projectId),
       getChapters(projectId),
-      getModernizationEval(projectId).catch(() => null),
       getModernizationProfiles().catch(() => []),
     ])
-      .then(([p, chs, modernEval, modernProfiles]) => {
+      .then(([p, chs, modernProfiles]) => {
         setMeta({
           title: p.title || '',
           author: p.author || '',
@@ -197,7 +198,6 @@ export default function Step2Editor({
           cover_image: p.cover_image,
         })
         setChapters(chs || [])
-        setModernizationEval(modernEval || null)
         setModernizationProfiles(modernProfiles || [])
         setSelectedIdx(0)
         setSaveStatus('saved')
@@ -335,11 +335,13 @@ export default function Step2Editor({
 
   // Progressive rendering limit for large chapters to avoid DOM thrashing
   const [visibleLimit, setVisibleLimit] = useState(60)
+  const [prevSelectedIdx, setPrevSelectedIdx] = useState(selectedIdx)
   const sentinelRef = useRef(null)
 
-  useEffect(() => {
+  if (selectedIdx !== prevSelectedIdx) {
+    setPrevSelectedIdx(selectedIdx)
     setVisibleLimit(60)
-  }, [selectedIdx])
+  }
 
   const displayedBodyBlocks = useMemo(() => {
     return bodyBlocks.slice(0, visibleLimit)
@@ -618,7 +620,7 @@ export default function Step2Editor({
         el.style.height = `${Math.max(el.scrollHeight, 28)}px`
       }
     })
-  }, [currentChapter?.id, currentChapter?.blocks?.length])
+  }, [currentChapter?.id, currentChapter?.blocks])
 
   const handleBlockTextChange = (bIdx, newText) => {
     if (!currentChapter) return

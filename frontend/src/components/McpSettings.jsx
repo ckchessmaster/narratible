@@ -18,25 +18,22 @@ export default function McpSettings({ toast }) {
   const [configClient, setConfigClient] = useState('vscode_http')
   const [copiedKey, setCopiedKey] = useState('')
 
-  const loadData = async () => {
-    try {
-      setLoading(true)
-      const [statusRes, tokensRes] = await Promise.all([
-        getMcpStatus(),
-        getMcpTokens(),
-      ])
-      setStatus(statusRes)
-      setTokens(tokensRes)
-    } catch (err) {
-      if (toast) toast('Failed to load MCP status: ' + err.message, 'error')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   useEffect(() => {
-    loadData()
-  }, [])
+    let cancelled = false
+    Promise.all([getMcpStatus(), getMcpTokens()])
+      .then(([statusRes, tokensRes]) => {
+        if (cancelled) return
+        setStatus(statusRes)
+        setTokens(tokensRes)
+      })
+      .catch((err) => {
+        if (!cancelled && toast) toast('Failed to load MCP status: ' + err.message, 'error')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [toast])
 
   const handleToggle = async (e) => {
     const nextVal = e.target.checked

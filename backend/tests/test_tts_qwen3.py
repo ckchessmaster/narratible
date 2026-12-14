@@ -8,7 +8,6 @@ import sys
 
 import numpy as np
 import pytest
-import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -76,8 +75,12 @@ def test_qwen3_config_adapter_restores_talker_pad_token(monkeypatch):
 
 
 def test_qwen3_rope_adapter_restores_default_initializer(monkeypatch):
+    pytest.importorskip("torch")
     fake_rope = ModuleType("transformers.modeling_rope_utils")
     fake_rope.ROPE_INIT_FUNCTIONS = {}
+    fake_transformers = ModuleType("transformers")
+    fake_transformers.modeling_rope_utils = fake_rope
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
     monkeypatch.setitem(sys.modules, "transformers.modeling_rope_utils", fake_rope)
 
     tts._prepare_qwen3_rope()
@@ -105,6 +108,8 @@ def test_qwen3_masking_adapter_translates_legacy_keywords(monkeypatch):
     fake_masking = ModuleType("transformers.masking_utils")
     fake_masking.create_causal_mask = fake_mask
     fake_masking.create_sliding_window_causal_mask = fake_mask
+    fake_transformers = ModuleType("transformers")
+    fake_transformers.masking_utils = fake_masking
     fake_modeling = ModuleType("qwen_tts.core.models.modeling_qwen3_tts")
     fake_tokenizer = ModuleType(
         "qwen_tts.core.tokenizer_12hz.modeling_qwen3_tts_tokenizer_v2"
@@ -113,6 +118,7 @@ def test_qwen3_masking_adapter_translates_legacy_keywords(monkeypatch):
     fake_models.modeling_qwen3_tts = fake_modeling
     fake_tokenizer_package = ModuleType("qwen_tts.core.tokenizer_12hz")
     fake_tokenizer_package.modeling_qwen3_tts_tokenizer_v2 = fake_tokenizer
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
     monkeypatch.setitem(sys.modules, "transformers.masking_utils", fake_masking)
     monkeypatch.setitem(sys.modules, "qwen_tts.core.models", fake_models)
     monkeypatch.setitem(sys.modules, "qwen_tts.core.tokenizer_12hz", fake_tokenizer_package)
@@ -137,6 +143,7 @@ def test_qwen3_masking_adapter_translates_legacy_keywords(monkeypatch):
 
 
 def test_qwen3_position_adapter_slices_cached_decode_positions(monkeypatch):
+    torch = pytest.importorskip("torch")
     calls = []
 
     class FakeTalkerModel:

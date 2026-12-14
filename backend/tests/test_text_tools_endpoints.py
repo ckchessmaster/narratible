@@ -147,11 +147,12 @@ def test_clean_text_with_modernize_combined(tmp_path, monkeypatch):
     ]
     projects.save_chapters(project_id, chapters)
 
-    # Mock llm_modernize_text to return modernized text
+    # Mock llm_modernize_text and embedded_llm_available so the test is hermetic
     def mock_modernize(text, **kwargs):
         return ("You have spoken truly.", {})
 
     monkeypatch.setattr(main, "llm_modernize_text", mock_modernize)
+    monkeypatch.setattr(main, "embedded_llm_available", lambda: True)
 
     req = CleanTextRequest(
         chapter_index=0,

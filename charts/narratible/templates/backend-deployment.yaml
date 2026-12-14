@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "narratible.fullname" . }}-backend
+  labels:
+    {{- include "narratible.labels" . | nindent 4 }}
+    {{- include "narratible.backend.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.backend.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "narratible.backend.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "narratible.labels" . | nindent 8 }}
+        {{- include "narratible.backend.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if and .Values.backend.gpu.enabled .Values.backend.gpu.runtimeClassName }}
+      runtimeClassName: {{ .Values.backend.gpu.runtimeClassName | quote }}
+      {{- end }}
+      {{- with .Values.backend.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.backend.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.backend.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: backend
+          image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
+          imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.backend.port }}
+              protocol: TCP
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: UVICORN_ACCESS_LOG
+              value: {{ .Values.backend.uvicornAccessLog | quote }}
+            - name: HF_HOME
+              value: {{ .Values.backend.persistence.hfCache.mountPath | quote }}
+            {{- if .Values.backend.pytorchCudaAllocConf }}
+            - name: PYTORCH_CUDA_ALLOC_CONF
+              value: {{ .Values.backend.pytorchCudaAllocConf | quote }}
+            {{- end }}
+            {{- if .Values.backend.gpu.enabled }}
+            - name: NVIDIA_VISIBLE_DEVICES
+              value: "all"
+            - name: NVIDIA_DRIVER_CAPABILITIES
+              value: "compute,utility"
+            {{- end }}
+            {{- with .Values.backend.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            {{- if .Values.backend.resources.requests }}
+            requests:
+              {{- toYaml .Values.backend.resources.requests | nindent 14 }}
+            {{- end }}
+            limits:
+              {{- if .Values.backend.resources.limits }}
+              {{- toYaml .Values.backend.resources.limits | nindent 14 }}
+              {{- end }}
+              {{- if .Values.backend.gpu.enabled }}
+              nvidia.com/gpu: {{ .Values.backend.gpu.count }}
+              {{- end }}
+          volumeMounts:
+            {{- if .Values.backend.persistence.projects.enabled }}
+            - name: projects
+              mountPath: {{ .Values.backend.persistence.projects.mountPath }}
+            {{- end }}
+            {{- if .Values.backend.persistence.config.enabled }}
+            - name: config
+              mountPath: {{ .Values.backend.persistence.config.mountPath }}
+            {{- end }}
+            {{- if .Values.backend.persistence.hfCache.enabled }}
+            - name: hf-cache
+              mountPath: {{ .Values.backend.persistence.hfCache.mountPath }}
+            {{- end }}
+      volumes:
+        {{- if .Values.backend.persistence.projects.enabled }}
+        - name: projects
+          persistentVolumeClaim:
+            claimName: {{ .Values.backend.persistence.projects.existingClaim | default (printf "%s-projects" (include "narratible.fullname" .)) }}
+        {{- end }}
+        {{- if .Values.backend.persistence.config.enabled }}
+        - name: config
+          persistentVolumeClaim:
+            claimName: {{ .Values.backend.persistence.config.existingClaim | default (printf "%s-config" (include "narratible.fullname" .)) }}
+        {{- end }}
+        {{- if .Values.backend.persistence.hfCache.enabled }}
+        - name: hf-cache
+          persistentVolumeClaim:
+            claimName: {{ .Values.backend.persistence.hfCache.existingClaim | default (printf "%s-hf-cache" (include "narratible.fullname" .)) }}
+        {{- end }}

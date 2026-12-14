@@ -1,0 +1,26 @@
+{{- $fullName := include "narratible.fullname" . -}}
+{{- $labels := include "narratible.labels" . -}}
+{{- $pvcs := dict "projects" .Values.backend.persistence.projects "config" .Values.backend.persistence.config "hf-cache" .Values.backend.persistence.hfCache -}}
+{{- range $name, $pvc := $pvcs }}
+{{- if and $pvc.enabled (not $pvc.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullName }}-{{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  accessModes:
+    {{- range $pvc.accessModes }}
+    - {{ . | quote }}
+    {{- end }}
+  {{- if $pvc.storageClassName }}
+  storageClassName: {{ $pvc.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $pvc.size | quote }}
+{{- end }}
+{{- end }}

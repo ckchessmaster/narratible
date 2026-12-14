@@ -1,0 +1,32 @@
+narratible has been deployed!
+
+1. Access the UI:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "narratible.fullname" . }}-frontend 8080:{{ .Values.frontend.port }}
+  Then open http://localhost:8080
+{{- end }}
+
+2. GPU & 3.5 GB vGPU Notes:
+{{- if .Values.backend.gpu.enabled }}
+  - GPU scheduling is ENABLED ({{ .Values.backend.gpu.count }}x nvidia.com/gpu
+    {{- if .Values.backend.gpu.runtimeClassName }}, runtimeClassName={{ .Values.backend.gpu.runtimeClassName }}{{ end }}).
+  - PYTORCH_CUDA_ALLOC_CONF={{ .Values.backend.pytorchCudaAllocConf | default "unset" }}
+  - On a 3.5 GB vGPU slice (e.g. GTX 1080 Ti), Kokoro-82M (~0.4 GB) and F5-TTS (~1.5-2.5 GB)
+    fit; embedded local LLM cleanup and larger cloning models may OOM.
+{{- else }}
+  - GPU scheduling is DISABLED (Edge-TTS / cloud TTS only).
+{{- end }}
+
+3. MCP Endpoint:
+{{- if .Values.frontend.mcpProxyEnabled }}
+  - External /mcp proxy is ENABLED through the frontend service/ingress.
+  - Enable MCP Server and generate a Personal Access Token in Settings -> MCP Server.
+{{- else }}
+  - External /mcp proxy is DISABLED. To access MCP in-cluster, use:
+    http://{{ include "narratible.fullname" . }}-backend:{{ .Values.backend.port }}/mcp
+    or set frontend.mcpProxyEnabled=true to expose /mcp via the ingress.
+{{- end }}

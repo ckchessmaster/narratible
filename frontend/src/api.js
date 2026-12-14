@@ -210,7 +210,9 @@ export const ttsPreview = async (projectId, text, engine, voice, speed, chatterb
       try {
         const t = await getTask(taskId)
         if (t && onProgress) onProgress(t)
-      } catch (_) {}
+      } catch {
+        // Ignore transient polling errors during preview synthesis
+      }
     }, 350)
   }
 
@@ -296,7 +298,9 @@ export const testDraftLibraryVoice = async (
       try {
         const t = await getTask(taskId)
         if (t && onProgress) onProgress(t)
-      } catch (_) {}
+      } catch {
+        // Ignore transient polling errors during draft voice preview
+      }
     }, 350)
   }
 
@@ -332,7 +336,9 @@ export const testLibraryVoice = async (id, text, options = {}, onProgress = null
       try {
         const t = await getTask(taskId)
         if (t && onProgress) onProgress(t)
-      } catch (_) {}
+      } catch {
+        // Ignore transient polling errors during library voice preview
+      }
     }, 350)
   }
 
