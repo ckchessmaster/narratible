@@ -10,14 +10,12 @@ import {
   ShieldCheck,
   Zap,
   AlignLeft,
-  FileText,
   Link2,
 } from 'lucide-react'
 import {
   cleanTextOnDemand,
   reflowProse,
   stitchParagraphs,
-  resolveProposal,
   cancelTask,
 } from '../api'
 
@@ -32,7 +30,6 @@ export default function ChapterStudioToolsPane({
   canUndoSnapshot = false,
   onAcceptAllProposals,
   onRevertAllProposals,
-  modernizationProfiles = [],
   toast,
   hasCloudKey = false,
   cudaEnabled = true,

@@ -4,7 +4,6 @@ import {
   ChevronRight,
   ZoomIn,
   ZoomOut,
-  Sidebar,
   X,
   Loader2,
   FileSearch,
@@ -16,8 +15,6 @@ import {
   Copy,
   Layers,
   Check,
-  ArrowUp,
-  ArrowDown,
 } from 'lucide-react'
 import {
   getPageInfo,
@@ -77,9 +74,7 @@ export default function SourceInspector({
   projectId,
   initialPage = 1,
   isOpen = false,
-  isPinned = false,
   onClose,
-  onTogglePin,
   onChapterUpdated,
   highlightBlockId = null,
 }) {
@@ -118,21 +113,24 @@ export default function SourceInspector({
   const [isPropagateModalOpen, setIsPropagateModalOpen] = useState(false)
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
 
-  // Sync initialPage from outside
-  useEffect(() => {
+  // Sync initialPage and highlightBlockId from outside
+  const [prevInitialPage, setPrevInitialPage] = useState(initialPage)
+  if (initialPage !== prevInitialPage) {
+    setPrevInitialPage(initialPage)
     if (initialPage && initialPage > 0) {
       setCurrentPage(initialPage)
       setPageInput(String(initialPage))
     }
-  }, [initialPage])
+  }
 
-  // Sync highlightBlockId
-  useEffect(() => {
+  const [prevHighlightBlockId, setPrevHighlightBlockId] = useState(highlightBlockId)
+  if (highlightBlockId !== prevHighlightBlockId) {
+    setPrevHighlightBlockId(highlightBlockId)
     if (highlightBlockId) {
       setSelectedBlockId(highlightBlockId)
       setViewMode('zones')
     }
-  }, [highlightBlockId])
+  }
 
   // Fetch page info
   useEffect(() => {
@@ -165,9 +163,12 @@ export default function SourceInspector({
   }, [projectId, onChapterUpdated])
 
   useEffect(() => {
-    if (viewMode === 'zones') {
-      fetchLayout(currentPage)
-    }
+    if (viewMode !== 'zones') return
+    let cancelled = false
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchLayout(currentPage)
+    })
+    return () => { cancelled = true }
   }, [viewMode, currentPage, fetchLayout])
 
   // Adjacent page prefetch
@@ -216,11 +217,6 @@ export default function SourceInspector({
   const handleFit = () => {
     setFitMode('fit')
     setZoom(1.0)
-    setPan({ x: 0, y: 0 })
-  }
-  const handleActual = () => {
-    setFitMode('actual')
-    setZoom(1.5)
     setPan({ x: 0, y: 0 })
   }
 

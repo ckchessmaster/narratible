@@ -32,8 +32,10 @@ export default function Step1Upload({
 
   const inputRef = useRef()
   const timerRef = useRef()
+  const [prevProjectId, setPrevProjectId] = useState(projectId)
 
-  useEffect(() => {
+  if (projectId !== prevProjectId) {
+    setPrevProjectId(projectId)
     if (!projectId) {
       // Reset all form state when no active project is selected.
       setTitle('')
@@ -49,7 +51,7 @@ export default function Step1Upload({
       setTimeElapsed(0)
       setFinalTime(null)
     }
-  }, [projectId])
+  }
 
   useEffect(() => {
     if (!projectId) return
