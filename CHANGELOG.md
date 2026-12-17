@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.8.2 - 2026-12-17
+
+### Deployment & Kubernetes
+- Added containerized deployment support: a CUDA 12.4 backend image (PyTorch 2.5.1 `cu124`, compatible with Pascal-generation GPUs such as 3.5 GB GTX 1080 Ti vGPU slices, with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` for low-VRAM inference) and a frontend nginx image with configurable backend proxying and optional MCP routing.
+- Added a `narratible` Helm chart covering backend/frontend Deployments, Services, Ingress, and persistent storage, with toggles for the GPU backend profile.
+- Added GitHub Actions automation: a `docker-helm` workflow that builds and publishes the backend/frontend images and packages the Helm chart, and a `ci` workflow running backend tests, frontend builds, Helm linting, and Docker builds.
+- GPU-aware Kubernetes scheduling: when `backend.gpu.enabled` is true, the backend Deployment selects GPU nodes (`accelerator: nvidia-gpu`), tolerates the `nvidia.com/gpu=present:NoSchedule` taint, requests `nvidia.com/gpu: 1`, and omits `runtimeClassName` unless one is explicitly configured; disabling GPU cleanly drops all GPU selectors for CPU-only clusters.
+
+### Local Engines
+- Settings → Local Engines now recognizes engines pre-installed in the container image (Kokoro, F5-TTS, Chatterbox) and reports them as Ready instead of prompting to install them through the managed Windows runtime; the managed-runtime behavior for frozen desktop builds is unchanged.
+
 ## v1.8.1 - 2026-11-11
 
 ### Bugfixes
