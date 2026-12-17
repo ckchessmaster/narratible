@@ -176,29 +176,37 @@ jobs:
           if-no-files-found: error
 
       - name: Build Release Notes from CHANGELOG
+        id: release_notes
         if: github.event_name != 'workflow_dispatch' || inputs.publish_release
         shell: pwsh
         run: |
           $tag = $env:RELEASE_TAG
           $changelogPath = 'CHANGELOG.md'
+          $hasNotes = $false
 
           if (-not (Test-Path $changelogPath)) {
-            throw "CHANGELOG.md not found at repository root."
+            Write-Host "::warning::CHANGELOG.md not found at repository root; falling back to GitHub auto-generated release notes for $tag."
+          } else {
+            $content = Get-Content $changelogPath -Raw
+            # Capture from "## <tag>" until the next "## " heading (or EOF).
+            $escapedTag = [regex]::Escape($tag)
+            $pattern = "(?ms)^##\s+$escapedTag\b.*?(?=^##\s+|\z)"
+            $match = [regex]::Match($content, $pattern)
+
+            if ($match.Success) {
+              $notes = $match.Value.Trim() + "`n"
+              Set-Content -Path release-notes.md -Value $notes
+              $hasNotes = $true
+            } else {
+              Write-Host "::warning::No changelog section found for tag '$tag' in CHANGELOG.md; falling back to GitHub auto-generated release notes."
+            }
           }
 
-          $content = Get-Content $changelogPath -Raw
-
-          # Capture from "## <tag>" until the next "## " heading (or EOF).
-          $escapedTag = [regex]::Escape($tag)
-          $pattern = "(?ms)^##\s+$escapedTag\b.*?(?=^##\s+|\z)"
-          $match = [regex]::Match($content, $pattern)
-
-          if (-not $match.Success) {
-            throw "No changelog section found for tag '$tag' in CHANGELOG.md"
+          if ($hasNotes) {
+            echo "has_changelog_notes=true" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "has_changelog_notes=false" >> $env:GITHUB_OUTPUT
           }
-
-          $notes = $match.Value.Trim() + "`n"
-          Set-Content -Path release-notes.md -Value $notes
 
       - name: Create GitHub Release
         if: github.event_name != 'workflow_dispatch' || inputs.publish_release
@@ -207,10 +215,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ steps.release_version.outputs.release_tag }}'
+          $hasChangelogNotes = '${{ steps.release_notes.outputs.has_changelog_notes }}' -eq 'true'
+
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file release-notes.md
+          $releaseExists = $LASTEXITCODE -eq 0
+
+          if ($releaseExists) {
+            if ($hasChangelogNotes) {
+              gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file release-notes.md
+              if ($LASTEXITCODE -ne 0) {
+                throw "gh release edit failed (exit code $LASTEXITCODE)."
+              }
+            } else {
+              Write-Host "Release $tag already exists and no CHANGELOG.md section was found; preserving existing release notes."
+            }
           } else {
-            gh release create $tag --repo $env:GITHUB_REPOSITORY --target '${{ github.sha }}' --title $tag --notes-file release-notes.md
+            if ($hasChangelogNotes) {
+              gh release create $tag --repo $env:GITHUB_REPOSITORY --target '${{ github.sha }}' --title $tag --notes-file release-notes.md
+            } else {
+              gh release create $tag --repo $env:GITHUB_REPOSITORY --target '${{ github.sha }}' --title $tag --generate-notes
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed (exit code $LASTEXITCODE)."
+            }
           }
+
           gh release upload $tag packaging\Output\narratible_Installer.exe --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed (exit code $LASTEXITCODE)."
+          }
