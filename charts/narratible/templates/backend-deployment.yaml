@@ -25,11 +25,17 @@ spec:
       {{- if and .Values.backend.gpu.enabled .Values.backend.gpu.runtimeClassName }}
       runtimeClassName: {{ .Values.backend.gpu.runtimeClassName | quote }}
       {{- end }}
-      {{- with .Values.backend.nodeSelector }}
+      {{- $nodeSelector := deepCopy (default dict .Values.backend.nodeSelector) }}
+      {{- $tolerations := deepCopy (default list .Values.backend.tolerations) }}
+      {{- if .Values.backend.gpu.enabled }}
+      {{- $nodeSelector = merge $nodeSelector (default dict .Values.backend.gpu.nodeSelector) }}
+      {{- $tolerations = concat $tolerations (default list .Values.backend.gpu.tolerations) }}
+      {{- end }}
+      {{- with $nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.backend.tolerations }}
+      {{- with $tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

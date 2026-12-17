@@ -169,7 +169,7 @@ export default function LocalEnginesSettings() {
                   Update
                 </button>
               )}
-              {profile.status === 'verified' && confirmRemove !== profile.id && (
+              {profile.status === 'verified' && profile.source !== 'preinstalled' && confirmRemove !== profile.id && (
                 <>
                   <button type="button" className="btn btn-ghost btn-sm" disabled={operationIsBusy(operations[profile.id])} onClick={() => runOperation(profile, 'verify')}>
                     Verify
