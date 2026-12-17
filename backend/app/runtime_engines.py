@@ -204,6 +204,30 @@ def embedded_llm_available() -> bool:
         return False
 
 
+def _module_importable(module_name: str) -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _preinstalled_profile(profile: dict[str, Any]) -> bool:
+    """True when a profile's engine is already importable in this process.
+
+    Container/source deployments bake engines into the image (or the dev venv)
+    instead of installing them through the managed uv runtime. Frozen desktop
+    builds always use the managed runtime and never report preinstalled.
+    """
+    if getattr(sys, "frozen", False):
+        return False
+    verify_module = profile.get("verify_module")
+    if not verify_module:
+        return False
+    return _module_importable("torch") and _module_importable(verify_module)
+
+
 def runtime_status() -> dict[str, Any]:
     catalog = load_runtime_catalog()
     manifest = load_engine_manifest()
@@ -220,6 +244,11 @@ def runtime_status() -> dict[str, Any]:
             and state.get("lock_sha256") != profile["lock_sha256"]
         ):
             status = "needs_update"
+        source = "managed"
+        if status != "verified" and _preinstalled_profile(profile):
+            status = "verified"
+            installable = False
+            source = "preinstalled"
         profiles.append(
             {
                 **profile,
@@ -227,6 +256,7 @@ def runtime_status() -> dict[str, Any]:
                 "status": status,
                 "installed_version": state.get("version"),
                 "last_error": state.get("last_error"),
+                "source": source,
             }
         )
     return {

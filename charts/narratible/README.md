@@ -8,7 +8,13 @@ Deploy **narratible** (FastAPI GPU backend + React/nginx frontend) on Kubernetes
 - **Driver & Runtime on the GPU VM node:**
   - Install the NVIDIA vGPU guest driver matching your hypervisor host.
   - Install `nvidia-container-toolkit` and configure containerd with the `nvidia` runtime (`nvidia-ctk runtime configure --runtime=containerd`).
-  - Deploy the NVIDIA Kubernetes Device Plugin (or NVIDIA GPU Operator) and ensure a `RuntimeClass` named `nvidia` exists (or set `backend.gpu.runtimeClassName: ""` if `nvidia` is your default containerd runtime).
+  - Deploy the NVIDIA Kubernetes Device Plugin (or NVIDIA GPU Operator). A `RuntimeClass` named `nvidia` is **not required**: the chart defaults `backend.gpu.runtimeClassName` to `""` (no `RuntimeClass` is referenced) and only sets one if you configure it.
+  - Label and taint the GPU node so the chart's default scheduling lands on it:
+    ```bash
+    kubectl label node <gpu-node> accelerator=nvidia-gpu
+    kubectl taint nodes <gpu-node> nvidia.com/gpu=present:NoSchedule
+    ```
+    The chart defaults match `kube-host-07`: `backend.gpu.nodeSelector: { accelerator: nvidia-gpu }` and a toleration for `nvidia.com/gpu=present:NoSchedule`.
   - Verify the node advertises the GPU:
     ```bash
     kubectl describe node <gpu-node> | grep -A5 Allocatable
@@ -35,20 +41,27 @@ helm upgrade --install narratible oci://ghcr.io/ckchessmaster/charts/narratible 
   --namespace narratible --create-namespace
 ```
 
-## Example `my-values.yaml` (GPU Node Taint + Longhorn + Ingress)
+## Example `my-values.yaml` (GPU Scheduling + Longhorn + Ingress)
+
+The chart defaults already target `kube-host-07` (node label `accelerator: nvidia-gpu`,
+taint `nvidia.com/gpu=present:NoSchedule`, no `RuntimeClass`), so a values file only needs
+your storage class, host overrides, and any scheduling changes:
 
 ```yaml
 backend:
   gpu:
     enabled: true
     count: 1
-    runtimeClassName: "nvidia"
-  nodeSelector:
-    nvidia.com/gpu.present: "true"
-  tolerations:
-    - key: "nvidia.com/gpu"
-      operator: "Exists"
-      effect: "NoSchedule"
+    # "" = no RuntimeClass referenced (cluster has none; nvidia is the default runtime).
+    # runtimeClassName: "nvidia"  # set only if `kubectl get runtimeclasses` shows one
+    # Adjust if your GPU node uses a different label or taint:
+    # nodeSelector:
+    #   accelerator: nvidia-gpu
+    # tolerations:
+    #   - key: "nvidia.com/gpu"
+    #     operator: "Equal"
+    #     value: "present"
+    #     effect: "NoSchedule"
   persistence:
     projects:
       storageClassName: "longhorn"
@@ -103,3 +116,7 @@ helm upgrade --install narratible oci://ghcr.io/ckchessmaster/charts/narratible 
   --namespace narratible --create-namespace \
   --set backend.gpu.enabled=false
 ```
+
+`backend.gpu.enabled=false` drops the `nvidia.com/gpu` resource limit, the GPU node
+selector (`accelerator: nvidia-gpu`), and the GPU toleration, so the pod schedules onto
+the untainted CPU nodes (e.g. `kube-host-02`..`06`).

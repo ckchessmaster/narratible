@@ -19,8 +19,22 @@ backend:
   gpu:
     enabled: true
     count: 1
-    # Set to "" if your cluster configures nvidia as the default containerd runtime.
-    runtimeClassName: "nvidia"
+    # RuntimeClass name for the GPU pods. Leave "" when the cluster has no RuntimeClass
+    # resources and nvidia is wired in as the default containerd runtime (kube-host-07).
+    # Set to "nvidia" only if a RuntimeClass named nvidia exists (kubectl get runtimeclasses).
+    runtimeClassName: ""
+    # Node labels of the GPU node. kube-host-07 is labeled accelerator=nvidia-gpu.
+    # Merged with backend.nodeSelector when backend.gpu.enabled is true.
+    nodeSelector:
+      accelerator: nvidia-gpu
+    # Tolerations for the GPU node taint. kube-host-07 is tainted with
+    # nvidia.com/gpu=present:NoSchedule. Appended to backend.tolerations
+    # when backend.gpu.enabled is true.
+    tolerations:
+      - key: "nvidia.com/gpu"
+        operator: "Equal"
+        value: "present"
+        effect: "NoSchedule"
 
   nodeSelector: {}
   tolerations: []

@@ -14,7 +14,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import main, runtime_engines, runtime_state, runtime_workers, subprocess_utils, tts  # noqa: E402
 
 
-def _write_catalog(path: Path, *, allow_cpu_fallback: bool = False) -> None:
+def _write_catalog(
+    path: Path,
+    *,
+    allow_cpu_fallback: bool = False,
+    verify_module: str | None = None,
+) -> None:
+    profile = {
+        "id": "kokoro",
+        "label": "Kokoro",
+        "kind": "tts",
+        "default_install": True,
+        "requires_cuda": True,
+        "model_download": "installer",
+        "estimated_download_mb": 3100,
+        "estimated_disk_mb": 6200,
+    }
+    if verify_module:
+        lock_path = path.parent / "kokoro" / "uv.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_text = 'version = "2.11.0+cu128"\n'
+        lock_path.write_text(lock_text, encoding="utf-8")
+        profile["verify_module"] = verify_module
+        profile["lock_file"] = "kokoro/uv.lock"
+        profile["lock_sha256"] = runtime_engines.hashlib.sha256(
+            lock_text.encode("utf-8")
+        ).hexdigest()
     path.write_text(
         json.dumps(
             {
@@ -28,22 +53,22 @@ def _write_catalog(path: Path, *, allow_cpu_fallback: bool = False) -> None:
                     "index_url": "https://download.pytorch.org/whl/cu128",
                     "allow_cpu_fallback": allow_cpu_fallback,
                 },
-                "profiles": [
-                    {
-                        "id": "kokoro",
-                        "label": "Kokoro",
-                        "kind": "tts",
-                        "default_install": True,
-                        "requires_cuda": True,
-                        "model_download": "installer",
-                        "estimated_download_mb": 3100,
-                        "estimated_disk_mb": 6200,
-                    }
-                ],
+                "profiles": [profile],
             }
         ),
         encoding="utf-8",
     )
+
+
+def _fake_find_spec(monkeypatch, available: set[str], *, raises: set[str] = frozenset()):
+    """Patch importlib.util.find_spec to report only `available` modules."""
+
+    def fake_find_spec(name, *args, **kwargs):
+        if name in raises:
+            raise ImportError(f"boom: {name}")
+        return object() if name in available else None
+
+    monkeypatch.setattr("importlib.util.find_spec", fake_find_spec)
 
 
 def test_catalog_rejects_cpu_fallback(tmp_path, monkeypatch):
@@ -374,6 +399,107 @@ def test_runtime_status_marks_stale_profile_for_update(tmp_path, monkeypatch):
     )
 
     assert runtime_engines.runtime_status()["profiles"][0]["status"] == "needs_update"
+
+
+def _setup_preinstall_catalog(tmp_path, monkeypatch):
+    """Point runtime_status at a synthetic installable catalog with an empty manifest."""
+    catalog = tmp_path / "catalog.json"
+    _write_catalog(catalog, verify_module="kokoro")
+    monkeypatch.setenv("NARRATIBLE_RUNTIME_CATALOG", str(catalog))
+    monkeypatch.setattr(
+        runtime_engines,
+        "load_engine_manifest",
+        lambda: {"schema_version": 1, "active_app_version": "1.8.0", "profiles": {}},
+    )
+    monkeypatch.delattr(sys, "frozen", raising=False)
+
+
+def test_runtime_status_reports_preinstalled_container_engine(tmp_path, monkeypatch):
+    _setup_preinstall_catalog(tmp_path, monkeypatch)
+    _fake_find_spec(monkeypatch, {"torch", "kokoro"})
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "verified"
+    assert profile["installable"] is False
+    assert profile["source"] == "preinstalled"
+
+
+def test_runtime_status_frozen_build_ignores_preinstalled_modules(tmp_path, monkeypatch):
+    _setup_preinstall_catalog(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _fake_find_spec(monkeypatch, {"torch", "kokoro"})
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "not_installed"
+    assert profile["installable"] is True
+    assert profile["source"] == "managed"
+
+
+def test_runtime_status_preinstalled_requires_verify_module_importable(tmp_path, monkeypatch):
+    _setup_preinstall_catalog(tmp_path, monkeypatch)
+    _fake_find_spec(monkeypatch, {"torch"})
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "not_installed"
+    assert profile["source"] == "managed"
+
+
+def test_runtime_status_preinstalled_tolerates_module_probe_errors(tmp_path, monkeypatch):
+    _setup_preinstall_catalog(tmp_path, monkeypatch)
+    _fake_find_spec(monkeypatch, {"torch"}, raises={"kokoro"})
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "not_installed"
+    assert profile["source"] == "managed"
+
+
+def test_runtime_status_profile_without_verify_module_is_never_preinstalled(tmp_path, monkeypatch):
+    catalog = tmp_path / "catalog.json"
+    _write_catalog(catalog)
+    monkeypatch.setenv("NARRATIBLE_RUNTIME_CATALOG", str(catalog))
+    monkeypatch.setattr(
+        runtime_engines,
+        "load_engine_manifest",
+        lambda: {"schema_version": 1, "profiles": {}},
+    )
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    _fake_find_spec(monkeypatch, {"torch", "kokoro"})
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "not_available"
+    assert profile["source"] == "managed"
+
+
+def test_runtime_status_prefers_managed_manifest_over_preinstalled(tmp_path, monkeypatch):
+    _setup_preinstall_catalog(tmp_path, monkeypatch)
+    _fake_find_spec(monkeypatch, {"torch", "kokoro"})
+    lock_hash = runtime_engines.load_runtime_catalog()["profiles"][0]["lock_sha256"]
+    monkeypatch.setattr(
+        runtime_engines,
+        "load_engine_manifest",
+        lambda: {
+            "schema_version": 1,
+            "profiles": {
+                "kokoro": {
+                    "status": "verified",
+                    "lock_sha256": lock_hash,
+                    "version": "0.9.4",
+                    "active_env": "C:/managed/kokoro",
+                }
+            },
+        },
+    )
+
+    profile = runtime_engines.runtime_status()["profiles"][0]
+
+    assert profile["status"] == "verified"
+    assert profile["source"] == "managed"
+    assert profile["installable"] is True
 
 
 def test_update_installed_profiles_skips_profiles_user_never_installed(monkeypatch):
