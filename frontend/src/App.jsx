@@ -11,8 +11,10 @@ import SettingsModal from './components/SettingsModal'
 import DiagnosticsModal from './components/DiagnosticsModal'
 import VoiceLibraryPage from './components/VoiceLibraryPage'
 import LoginScreen from './components/LoginScreen'
+import UpdateBanner from './components/UpdateBanner'
 import Coachmark from './components/Coachmark'
 import useTips from './useTips'
+import useVersionCheck from './useVersionCheck'
 
 const STEPS = [
   { label: 'Upload' },
@@ -29,6 +31,12 @@ const STEP_BY_STATUS = {
 }
 
 export default function App() {
+  const {
+    updateAvailable,
+    updateInfo,
+    reload: reloadUpdate,
+    dismiss: dismissUpdate,
+  } = useVersionCheck()
   // OIDC auth state — only active for Helm deployments with auth.enabled=true.
   // Local/dev/EXE builds get { enabled: false } and are completely unaffected.
   const [authState, setAuthState] = useState({ loading: true, enabled: false, authenticated: false, providerName: 'SSO', user: null })
@@ -234,11 +242,21 @@ export default function App() {
   // OIDC enabled but not signed in: show only the login screen.
   if (authState.enabled && !authState.authenticated) {
     return (
-      <LoginScreen
-        providerName={authState.providerName}
-        error={authError}
-        appVersion={appVersion}
-      />
+      <>
+        <LoginScreen
+          providerName={authState.providerName}
+          error={authError}
+          appVersion={appVersion}
+        />
+        <div className="toast-container">
+          <UpdateBanner
+            updateAvailable={updateAvailable}
+            version={updateInfo?.version}
+            onReload={reloadUpdate}
+            onDismiss={dismissUpdate}
+          />
+        </div>
+      </>
     )
   }
 
@@ -454,6 +472,12 @@ export default function App() {
 
       {/* Toasts */}
       <div className="toast-container">
+        <UpdateBanner
+          updateAvailable={updateAvailable}
+          version={updateInfo?.version}
+          onReload={reloadUpdate}
+          onDismiss={dismissUpdate}
+        />
         {toasts.map(t => (
           <div key={t.id} className={`toast toast-${t.type}`}>{t.message}</div>
         ))}

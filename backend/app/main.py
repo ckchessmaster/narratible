@@ -4519,6 +4519,11 @@ if getattr(sys, "frozen", False):
             # Fallback to index.html for SPA routing
             local_path = frontend_dist / full_path
             if local_path.is_file() and full_path != "":
+                if full_path == "version.json":
+                    return FileResponse(
+                        local_path,
+                        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+                    )
                 return FileResponse(local_path)
             return FileResponse(
                 frontend_dist / "index.html",
