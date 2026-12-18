@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Terminal } from 'lucide-react'
-import { cancelTask, deleteProject, getAppInfo, getRuntimeEngines, getRuntimePreflight, getSystemInfo, getSettings, listProjects } from './api'
+import { AUTH_UNAUTHORIZED_EVENT, cancelTask, deleteProject, getAppInfo, getAuthStatus, getRuntimeEngines, getRuntimePreflight, getSystemInfo, getSettings, listProjects, logoutAuth } from './api'
 import './App.css'
 import './index.css'
 import Step1Upload from './components/Step1Upload'
@@ -10,6 +10,7 @@ import Step4Export from './components/Step4Export'
 import SettingsModal from './components/SettingsModal'
 import DiagnosticsModal from './components/DiagnosticsModal'
 import VoiceLibraryPage from './components/VoiceLibraryPage'
+import LoginScreen from './components/LoginScreen'
 import Coachmark from './components/Coachmark'
 import useTips from './useTips'
 
@@ -28,6 +29,22 @@ const STEP_BY_STATUS = {
 }
 
 export default function App() {
+  // OIDC auth state — only active for Helm deployments with auth.enabled=true.
+  // Local/dev/EXE builds get { enabled: false } and are completely unaffected.
+  const [authState, setAuthState] = useState({ loading: true, enabled: false, authenticated: false, providerName: 'SSO', user: null })
+  // Capture a fixed ?auth_error= code from the OIDC callback on first render,
+  // then strip it from the URL so a refresh does not re-show the message.
+  const [authError, setAuthError] = useState(() => {
+    const url = new URL(window.location.href)
+    const errorCode = url.searchParams.get('auth_error')
+    if (errorCode) {
+      url.searchParams.delete('auth_error')
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+      return errorCode
+    }
+    return null
+  })
+  const authEnabledRef = useRef(false)
   const [step, setStep] = useState(1)
   const [maxStep, setMaxStep] = useState(1)
   const [projectId, setProjectId] = useState(null)
@@ -72,8 +89,63 @@ export default function App() {
     }).catch(() => {})
   }, [])
 
-  // Fetch on mount
-  useEffect(() => { refreshHardwareState() }, [refreshHardwareState])
+  // Determine auth state on mount; protected data loads are gated on it so no
+  // request fires (and no 401 flash appears) before we know whether a session
+  // exists. When auth is disabled (local/EXE) this resolves immediately.
+  useEffect(() => {
+    let cancelled = false
+    getAuthStatus()
+      .then(status => {
+        if (cancelled) return
+        setAuthState({
+          loading: false,
+          enabled: !!status?.enabled,
+          authenticated: !!status?.authenticated,
+          providerName: status?.provider_name || 'SSO',
+          user: status?.user || null,
+        })
+      })
+      .catch(() => {
+        // Status endpoint unreachable — assume unauthenticated local mode so the
+        // app still renders (a subsequent 401 will surface the login screen).
+        if (!cancelled) setAuthState(s => ({ ...s, loading: false }))
+      })
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => { authEnabledRef.current = authState.enabled }, [authState.enabled])
+
+  const authReady = !authState.loading && (!authState.enabled || authState.authenticated)
+
+  // If a protected request is rejected mid-session, return to the login screen.
+  useEffect(() => {
+    const handler = () => {
+      if (!authEnabledRef.current) return
+      setShowSettings(false)
+      setShowDiagnostics(false)
+      setAuthError('session_expired')
+      setAuthState(prev => ({ ...prev, authenticated: false, user: null }))
+    }
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handler)
+    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handler)
+  }, [])
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      const res = await logoutAuth()
+      if (res?.logout_url) {
+        window.location.href = res.logout_url
+        return
+      }
+    } catch {
+      // Fall through to local sign-out below.
+    }
+    setAuthError(null)
+    setAuthState(prev => ({ ...prev, authenticated: false, user: null }))
+  }, [])
+
+  // Fetch on mount (gated on auth state)
+  useEffect(() => { if (authReady) refreshHardwareState() }, [authReady, refreshHardwareState])
   useEffect(() => {
     getAppInfo()
       .then(appInfo => {
@@ -99,9 +171,10 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!authReady) return
     const timer = setTimeout(refreshProjects, 0)
     return () => clearTimeout(timer)
-  }, [refreshProjects])
+  }, [authReady, refreshProjects])
 
   const toast = useCallback((message, type = 'info') => {
     const id = Date.now()
@@ -148,6 +221,27 @@ export default function App() {
       })
     : projects
 
+  // While the auth state resolves, show a minimal shell (no workspace flash).
+  if (authState.loading) {
+    return (
+      <div className="auth-boot-shell" aria-busy="true">
+        <img src="/logo.png" alt="narratible" style={{ height: 40, width: 'auto' }} />
+        <div className="text-sm text-muted">Loading…</div>
+      </div>
+    )
+  }
+
+  // OIDC enabled but not signed in: show only the login screen.
+  if (authState.enabled && !authState.authenticated) {
+    return (
+      <LoginScreen
+        providerName={authState.providerName}
+        error={authError}
+        appVersion={appVersion}
+      />
+    )
+  }
+
   return (
     <div className="app">
       {/* Header */}
@@ -182,6 +276,19 @@ export default function App() {
 
         <div className="header-actions">
           <span className="app-version" title={`narratible ${appVersion}`}>v{appVersion}</span>
+          {authState.enabled && authState.authenticated && (
+            <>
+              <span
+                className="header-user-badge"
+                title={authState.user?.email || authState.user?.preferred_username || authState.user?.sub || 'Signed in'}
+              >
+                {authState.user?.name || authState.user?.email || authState.user?.preferred_username || 'Signed in'}
+              </span>
+              <button className="btn btn-ghost btn-sm" onClick={handleSignOut}>
+                Sign out
+              </button>
+            </>
+          )}
           {desktopAvailable && (
             <button
               className="btn btn-ghost btn-sm"

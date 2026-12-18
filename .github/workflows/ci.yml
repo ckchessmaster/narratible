@@ -89,6 +89,28 @@ jobs:
             --set ingress.enabled=false \
             --set frontend.mcpProxyEnabled=true > /dev/null
 
+      - name: Template Helm Chart With Auth Enabled
+        run: |
+          # Inline-secret mode with a group allowlist
+          helm template narratible charts/narratible \
+            --set auth.enabled=true \
+            --set auth.oidc.issuerUrl=https://idp.example.com/application/o/narratible/ \
+            --set auth.oidc.clientId=narratible \
+            --set auth.clientSecret=inline-test-secret \
+            --set auth.oidc.groupsClaim=groups \
+            --set 'auth.oidc.allowedGroups={narratible-users,editors}' > /dev/null
+          # existingSecret mode (no chart-managed Secret rendered)
+          helm template narratible charts/narratible \
+            --set auth.enabled=true \
+            --set auth.oidc.issuerUrl=https://idp.example.com \
+            --set auth.oidc.clientId=narratible \
+            --set auth.existingSecret=narratible-oidc > /dev/null
+          # auth.enabled=true without issuerUrl/clientId must fail
+          if helm template narratible charts/narratible \
+            --set auth.enabled=true > /dev/null 2>&1; then
+            echo "expected helm template to fail without auth.oidc.issuerUrl" && exit 1
+          fi
+
       - name: Validate Docker Compose Config
         run: docker compose config -q
 

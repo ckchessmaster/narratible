@@ -4,6 +4,22 @@ const DEFAULT_TASK_POLL_INTERVAL_MS = Number.isFinite(parsedPollIntervalMs) && p
   ? parsedPollIntervalMs
   : 2000
 
+// Fired when the backend rejects a request because the OIDC session is missing
+// or expired (Helm deployments with auth.enabled=true). App.jsx listens for it
+// and returns to the sign-in screen.
+export const AUTH_UNAUTHORIZED_EVENT = 'narratible:unauthorized'
+
+function notifyUnauthorized() {
+  window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT))
+}
+
+function handleUnauthorized(res, path) {
+  // The auth status endpoint itself must never trigger the login screen.
+  if (res.status === 401 && path !== '/auth/status') {
+    notifyUnauthorized()
+  }
+}
+
 async function request(method, path, body, isFormData = false, signal = undefined) {
   const opts = { method, headers: {}, signal }
   if (body) {
@@ -15,6 +31,7 @@ async function request(method, path, body, isFormData = false, signal = undefine
     }
   }
   const res = await fetch(`${BASE}${path}`, opts)
+  handleUnauthorized(res, path)
   if (!res.ok) {
       const text = await res.text()
       try {
@@ -31,6 +48,12 @@ async function request(method, path, body, isFormData = false, signal = undefine
 
 // API endpoints
 export const getAppInfo = () => request('GET', '/health')
+
+// Auth (only active in Helm deployments with OIDC enabled; no-ops otherwise)
+export const getAuthStatus = () => request('GET', '/auth/status')
+export const logoutAuth = () => request('POST', '/auth/logout')
+export const getLoginUrl = (next) =>
+  `${BASE}/auth/login?next=${encodeURIComponent(next || window.location.pathname + window.location.search)}`
 
 function desktopLogQuery(options = {}) {
   const params = new URLSearchParams()
@@ -61,6 +84,8 @@ export const removeRuntimeEngine = profile => request('DELETE', `/runtime/engine
 
 // Key validation
 export const validateGeminiKey = (api_key) => request('POST', '/validate/gemini-key', { api_key })
+export const getGeminiModels = (api_key) =>
+  request('GET', `/gemini/models?api_key=${encodeURIComponent(api_key)}`)
 export const validateOpenAIKey = (api_key) => request('POST', '/validate/openai-key', { api_key })
 export const validateHuggingFaceToken = (api_key) => request('POST', '/validate/huggingface-token', { api_key })
 
@@ -230,6 +255,7 @@ export const ttsPreview = async (projectId, text, engine, voice, speed, chatterb
         preview_task_id: taskId,
       }),
     })
+    handleUnauthorized(res, `/projects/${projectId}/tts/preview`)
     if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
     return res
   } finally {
@@ -320,6 +346,7 @@ export const testDraftLibraryVoice = async (
       method: 'POST',
       body: fd,
     })
+    handleUnauthorized(res, '/voice-library/test-draft')
     if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
     return res
   } finally {
@@ -348,6 +375,7 @@ export const testLibraryVoice = async (id, text, options = {}, onProgress = null
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, ...options, preview_task_id: taskId }),
     })
+    handleUnauthorized(res, `/voice-library/${encodeURIComponent(id)}/test`)
     if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
     return res
   } finally {
@@ -366,8 +394,11 @@ export const deleteVoiceSample = (projectId, filename) =>
   request('DELETE', `/projects/${projectId}/voices/${encodeURIComponent(filename)}`)
 
 // Exports
-export const exportEpub = (projectId) =>
-  fetch(`${BASE}/projects/${projectId}/export/epub`, { method: 'POST' })
+export const exportEpub = async (projectId) => {
+  const res = await fetch(`${BASE}/projects/${projectId}/export/epub`, { method: 'POST' })
+  handleUnauthorized(res, `/projects/${projectId}/export/epub`)
+  return res
+}
 export const listExports = (projectId) => request('GET', `/projects/${projectId}/exports`)
 export const deleteExport = (projectId, filename) =>
   request('DELETE', `/projects/${projectId}/exports/${encodeURIComponent(filename)}`)

@@ -57,3 +57,15 @@ app.kubernetes.io/name: {{ include "narratible.name" . }}-frontend
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: frontend
 {{- end }}
+
+{{/*
+Name of the Secret holding OIDC client/session secrets.
+Uses auth.existingSecret when set, otherwise the chart-managed Secret.
+*/}}
+{{- define "narratible.authSecretName" -}}
+{{- if .Values.auth.existingSecret }}
+{{- .Values.auth.existingSecret }}
+{{- else }}
+{{- printf "%s-auth" (include "narratible.fullname" .) }}
+{{- end }}
+{{- end }}

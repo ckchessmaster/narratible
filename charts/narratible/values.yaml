@@ -2,6 +2,43 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
+# Opt-in OIDC authentication (Authorization Code + PKCE with signed HttpOnly
+# session cookies). Disabled by default — local/dev and the desktop EXE never
+# require auth. When enabled, register the OIDC client redirect URI:
+#   <scheme>://<host>/api/auth/callback
+auth:
+  enabled: false
+  # Label shown on the sign-in screen ("Sign in with <providerName>").
+  providerName: "SSO"
+  # Signed session-cookie lifetime.
+  sessionTtlHours: 168
+  # "auto" sets the Secure flag when the request arrives over HTTPS
+  # (including behind a TLS-terminating ingress); override to "true"/"false".
+  cookieSecure: "auto"
+  oidc:
+    issuerUrl: ""          # e.g. https://idp.example.com/application/o/narratible/
+    clientId: ""
+    redirectUri: ""        # optional; derived from X-Forwarded-* when empty
+    scopes: "openid profile email groups"
+    # Claim checked for group membership (falls back to the userinfo endpoint).
+    groupsClaim: "groups"
+    # Optional allowlist; empty list = any authenticated user may sign in.
+    allowedGroups: []
+    # true = also redirect to the IdP end_session_endpoint on sign-out.
+    endSessionLogout: false
+  # Recommended: reference a pre-created Secret so secrets stay out of values:
+  #   kubectl -n <ns> create secret generic narratible-oidc \
+  #     --from-literal=client-secret=... --from-literal=session-secret=...
+  existingSecret: ""
+  existingSecretKeys:
+    clientSecret: "client-secret"
+    sessionSecret: "session-secret"
+  # Inline fallbacks — only used when existingSecret is empty. sessionSecret is
+  # auto-generated (and preserved across upgrades) when left blank; clientSecret
+  # is optional for public PKCE-only clients.
+  clientSecret: ""
+  sessionSecret: ""
+
 backend:
   # Single replica required: active background tasks are stored in-memory (_tasks),
   # Longhorn PVCs use ReadWriteOnce, and the pod binds a single vGPU slice.

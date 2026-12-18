@@ -120,3 +120,73 @@ helm upgrade --install narratible oci://ghcr.io/ckchessmaster/charts/narratible 
 `backend.gpu.enabled=false` drops the `nvidia.com/gpu` resource limit, the GPU node
 selector (`accelerator: nvidia-gpu`), and the GPU toleration, so the pod schedules onto
 the untainted CPU nodes (e.g. `kube-host-02`..`06`).
+
+## OIDC Authentication (opt-in)
+
+Authentication is **disabled by default** — the local dev setup, Docker Compose,
+and the Windows desktop EXE never prompt for a login. To require single sign-on
+for the Helm deployment, set `auth.enabled: true` and point the chart at your
+OpenID Connect provider (Authentik, Keycloak, Authelia, Pocket ID, etc.):
+
+```yaml
+auth:
+  enabled: true
+  providerName: "Authentik"        # shown as "Sign in with <providerName>"
+  oidc:
+    issuerUrl: "https://idp.example.com/application/o/narratible/"
+    clientId: "narratible"
+    # Optional group allowlist checked against `groupsClaim`
+    # (falls back to the OIDC userinfo endpoint when the claim is absent).
+    groupsClaim: "groups"
+    allowedGroups:
+      - narratible-users
+  # Recommended: keep secrets out of values.yaml
+  existingSecret: narratible-oidc
+```
+
+### 1. Create the Secret
+
+```bash
+kubectl -n narratible create secret generic narratible-oidc \
+  --from-literal=client-secret='<oidc-client-secret>' \
+  --from-literal=session-secret="$(openssl rand -base64 48)"
+```
+
+- `client-secret` is only needed for **confidential** clients. For public
+  PKCE-only clients, omit it (or reference a Secret without that key — the
+  `secretKeyRef` is `optional`).
+- `session-secret` signs the session cookies; use ≥ 32 random characters.
+
+Alternatively, skip `existingSecret` and let the chart generate
+`<release>-narratible-auth` with a random session secret (preserved across
+`helm upgrade`), optionally supplying `auth.clientSecret` inline for
+confidential clients.
+
+### 2. Register the redirect URI in your IdP
+
+```
+https://<ingress-host>/api/auth/callback
+```
+
+Scopes requested by default: `openid profile email groups`
+(override with `auth.oidc.scopes`).
+
+### 3. Behavior notes
+
+- Unauthenticated browsers see a sign-in screen; `/api/*` returns `401` until
+  a session cookie is set (signed, `HttpOnly`, `SameSite=Lax`, `Secure` behind
+  TLS).
+- `/api/health` stays open for Kubernetes startup/readiness/liveness probes.
+- `/mcp` and `/mcp/*` stay protected by the existing MCP Personal Access Token
+  middleware (OIDC sessions are not required for MCP clients); the
+  `/api/mcp/*` management routes **are** behind OIDC.
+- When `allowedGroups` is set, only matching users may sign in, and existing
+  sessions are re-checked against the current allowlist on every request
+  (removing a group locks the user out immediately).
+- Sign-out clears the Narratible session only. Set
+  `auth.oidc.endSessionLogout: true` to also redirect through the IdP's
+  `end_session_endpoint` (requires the provider to advertise it).
+- `auth.sessionTtlHours` (default 168 = 7 days) controls session lifetime.
+- `auth.cookieSecure: "auto"` (default) marks cookies `Secure` when the
+  request arrives over HTTPS, including through a TLS-terminating ingress
+  (the frontend nginx forwards `X-Forwarded-Proto`/`X-Forwarded-Host`).
