@@ -3032,6 +3032,10 @@ class PreviewRequest(BaseModel):
     cfg_weight: float = 0.3
     enabled_modules: list[str] | None = None
     preview_task_id: str | None = None
+    # async_mode=True returns 202 + {task_id, audio_url} instead of holding the
+    # request open across (cold) model downloads and synthesis, which proxies
+    # like Cloudflare cut off at a fixed timeout (524/520).
+    async_mode: bool = False
 
 
 class VoiceLibraryUpdateRequest(BaseModel):
@@ -3055,6 +3059,7 @@ class VoiceLibraryTestRequest(BaseModel):
     exaggeration: float | None = None
     cfg_weight: float | None = None
     preview_task_id: str | None = None
+    async_mode: bool = False
 
 
 class VoiceLibrarySampleRequest(BaseModel):
@@ -3105,15 +3110,157 @@ def _resolve_library_voice_selection(project_id: str, engine: str, voice: str):
     return library_voice.provider_voice_id, None, None, None, None
 
 
+# ── Async voice preview artifacts ───────────────────────────────────────────
+# Maps task_id -> (audio_path, cleanup_dir, created_at) for previews produced
+# through the async_mode flow (202 + task polling + GET of the finished audio).
+# cleanup_dir is non-None only for draft library-voice tests, whose reference
+# upload and output live in a temporary directory that should be removed once
+# the browser has fetched the audio. Bounded + TTL-evicted so an abandoned
+# preview never leaks a file or a temp directory.
+_preview_audio_files: dict[str, tuple[Path, Path | None, float]] = {}
+_PREVIEW_AUDIO_MAX_ENTRIES = 32
+_PREVIEW_AUDIO_TTL_SECONDS = 3600.0
+
+
+def _evict_preview_audio_entry(task_id: str) -> None:
+    entry = _preview_audio_files.pop(task_id, None)
+    if entry is not None and entry[1] is not None:
+        shutil.rmtree(entry[1], ignore_errors=True)
+
+
+def _register_preview_audio(task_id: str, audio_path: Path, cleanup_dir: Path | None = None) -> None:
+    """Record a finished async preview and prune stale/overflowing entries."""
+    now = time.time()
+    for stale_id in [
+        tid for tid, entry in _preview_audio_files.items()
+        if now - entry[2] > _PREVIEW_AUDIO_TTL_SECONDS
+    ]:
+        _evict_preview_audio_entry(stale_id)
+    while len(_preview_audio_files) >= _PREVIEW_AUDIO_MAX_ENTRIES:
+        oldest_id = min(_preview_audio_files, key=lambda tid: _preview_audio_files[tid][2])
+        _evict_preview_audio_entry(oldest_id)
+    _preview_audio_files[task_id] = (audio_path, cleanup_dir, now)
+
+
+async def _run_async_tts_preview(
+    task_id: str,
+    text: str,
+    output_path: Path,
+    engine: str,
+    voice: str,
+    speed: float,
+    temperature: float,
+    exaggeration: float = 0.5,
+    cfg_weight: float = 0.3,
+    voice_sample_path: Path | None = None,
+    voice_reference_text: str | None = None,
+    voice_samples_dir: Path | None = None,
+    enabled_modules: list[str] | None = None,
+    cleanup_dir: Path | None = None,
+):
+    """Background runner for async_mode voice previews.
+
+    Runs after the 202 response has been sent, so cold model downloads and
+    synthesis can no longer trip proxy timeouts or Kubernetes liveness probes.
+    """
+    def _progress(msg: str, pct: int):
+        _set_task(task_id, "running", msg, pct, stage="Synthesizing")
+
+    try:
+        await synthesize_speech(
+            text=text,
+            output_path=output_path,
+            engine=engine,
+            voice=voice,
+            speed=speed,
+            temperature=temperature,
+            exaggeration=exaggeration,
+            cfg_weight=cfg_weight,
+            voice_sample_path=voice_sample_path,
+            voice_reference_text=voice_reference_text,
+            voice_samples_dir=voice_samples_dir,
+            enabled_modules=enabled_modules,
+            progress_cb=_progress,
+        )
+        _register_preview_audio(task_id, output_path, cleanup_dir)
+        _set_task(task_id, "done", "Preview ready.", 100, stage="Done")
+    except Exception as e:
+        _set_task(task_id, "error", str(e), 0, stage="Error")
+        logger.exception("Async TTS preview failed")
+        if cleanup_dir is not None:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+
+@app.get("/api/tts/preview-audio/{task_id}")
+async def api_get_preview_audio(task_id: str):
+    """Fetch the audio for an async_mode preview once its task is done."""
+    entry = _preview_audio_files.get(task_id)
+    if entry is None or not entry[0].exists():
+        raise HTTPException(
+            status_code=404,
+            detail="Preview audio is no longer available. Please preview again.",
+        )
+    audio_path, cleanup_dir, _ = entry
+    _evict_preview_audio_entry(task_id)
+    background = (
+        BackgroundTask(lambda: shutil.rmtree(cleanup_dir, ignore_errors=True))
+        if cleanup_dir is not None
+        else None
+    )
+    return FileResponse(audio_path, media_type="audio/mpeg", filename="preview.mp3", background=background)
+
+
 @app.post("/api/projects/{project_id}/tts/preview")
-async def tts_preview(project_id: str, req: PreviewRequest):
+async def tts_preview(project_id: str, req: PreviewRequest, background_tasks: BackgroundTasks):
+    task_id = (req.preview_task_id or "").strip() or None
     try:
         meta = get_project(project_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
     preview_path = _project_path(project_id) / "preview.mp3"
-    task_id = req.preview_task_id
+    try:
+        voice_temperature = req.temperature
+        effective_voice, voice_sample_path, voice_samples_dir, voice_reference_text, saved_temperature = _resolve_library_voice_selection(
+            project_id, req.engine, req.voice
+        )
+        voice_temperature = voice_temperature if voice_temperature is not None else saved_temperature
+        effective_modules = req.enabled_modules if req.enabled_modules is not None else meta.enabled_modules
+    except ValueError as e:
+        if task_id:
+            _set_task(task_id, "error", str(e), 0, stage="Error")
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if req.async_mode:
+        # Return 202 immediately; the client polls the task and then fetches
+        # the audio from /api/tts/preview-audio/{task_id}. Validation errors
+        # above still surface synchronously as 400/404.
+        async_task_id = task_id or f"preview_{uuid.uuid4().hex}"
+        _set_task(async_task_id, "running", f"Synthesizing with {req.engine}…", 5, stage="Synthesizing")
+        background_tasks.add_task(
+            _run_async_tts_preview,
+            task_id=async_task_id,
+            text=req.text[:500],
+            output_path=preview_path,
+            engine=req.engine,
+            voice=effective_voice,
+            speed=req.speed,
+            temperature=voice_temperature if voice_temperature is not None else 0.7,
+            exaggeration=req.exaggeration,
+            cfg_weight=req.cfg_weight,
+            voice_sample_path=voice_sample_path,
+            voice_reference_text=voice_reference_text,
+            voice_samples_dir=voice_samples_dir,
+            enabled_modules=effective_modules,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={
+                "task_id": async_task_id,
+                "audio_url": f"/api/tts/preview-audio/{async_task_id}",
+            },
+        )
+
     try:
         if task_id:
             _set_task(task_id, "running", f"Synthesizing with {req.engine}…", 5, stage="Synthesizing")
@@ -3122,12 +3269,6 @@ async def tts_preview(project_id: str, req: PreviewRequest):
             if task_id:
                 _set_task(task_id, "running", msg, pct, stage="Synthesizing")
 
-        voice_temperature = req.temperature
-        effective_voice, voice_sample_path, voice_samples_dir, voice_reference_text, saved_temperature = _resolve_library_voice_selection(
-            project_id, req.engine, req.voice
-        )
-        voice_temperature = voice_temperature if voice_temperature is not None else saved_temperature
-        effective_modules = req.enabled_modules if req.enabled_modules is not None else meta.enabled_modules
         await synthesize_speech(
             text=req.text[:500],
             output_path=preview_path,
@@ -3327,6 +3468,7 @@ async def api_delete_voice_library_sample(voice_id: str, sample_filename: str):
 
 @app.post("/api/voice-library/test-draft")
 async def api_test_voice_library_draft(
+    background_tasks: BackgroundTasks,
     text: str = Form(...),
     reference_text: str = Form(""),
     engine: Literal["edge-tts", "kokoro", "f5-tts", "chatterbox", "qwen3-tts"] = Form("f5-tts"),
@@ -3336,6 +3478,7 @@ async def api_test_voice_library_draft(
     exaggeration: float = Form(0.5),
     cfg_weight: float = Form(0.3),
     preview_task_id: str = Form(""),
+    async_mode: bool = Form(False),
     file: UploadFile | None = File(None),
 ):
     is_clone_engine = engine in {"f5-tts", "chatterbox", "qwen3-tts"}
@@ -3348,6 +3491,46 @@ async def api_test_voice_library_draft(
         raise HTTPException(status_code=400, detail="Reference audio must be WAV, MP3, or FLAC.")
 
     task_id = preview_task_id.strip() or None
+
+    if async_mode:
+        # Persist the uploaded reference before responding (the request stream
+        # is gone once the 202 is sent), then synthesize in the background.
+        async_task_id = task_id or f"preview_{uuid.uuid4().hex}"
+        _set_task(async_task_id, "running", f"Synthesizing with {engine}…", 5, stage="Synthesizing")
+        temp_dir = Path(tempfile.mkdtemp(prefix="narratible_voice_test_"))
+        sample_path = temp_dir / f"reference{suffix}"
+        preview_path = temp_dir / "voice-preview.mp3"
+        try:
+            if file is not None:
+                with open(sample_path, "wb") as f:
+                    shutil.copyfileobj(file.file, f)
+        except Exception:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            _set_task(async_task_id, "error", "Could not save the reference audio.", 0, stage="Error")
+            raise HTTPException(status_code=500, detail="Could not save the reference audio.")
+        background_tasks.add_task(
+            _run_async_tts_preview,
+            task_id=async_task_id,
+            text=text[:500],
+            output_path=preview_path,
+            engine=engine,
+            voice="draft" if is_clone_engine else provider_voice_id,
+            speed=speed,
+            temperature=temperature,
+            exaggeration=exaggeration,
+            cfg_weight=cfg_weight,
+            voice_sample_path=sample_path if is_clone_engine else None,
+            voice_reference_text=(reference_text or None) if engine in {"f5-tts", "qwen3-tts"} else None,
+            cleanup_dir=temp_dir,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={
+                "task_id": async_task_id,
+                "audio_url": f"/api/tts/preview-audio/{async_task_id}",
+            },
+        )
+
     if task_id:
         _set_task(task_id, "running", f"Synthesizing with {engine}…", 5, stage="Synthesizing")
 
@@ -3392,7 +3575,11 @@ async def api_test_voice_library_draft(
 
 
 @app.post("/api/voice-library/{voice_id}/test")
-async def api_test_voice_library_item(voice_id: str, req: VoiceLibraryTestRequest):
+async def api_test_voice_library_item(
+    voice_id: str,
+    req: VoiceLibraryTestRequest,
+    background_tasks: BackgroundTasks,
+):
     task_id = req.preview_task_id
     try:
         voice = get_library_voice(voice_id)
@@ -3400,6 +3587,36 @@ async def api_test_voice_library_item(voice_id: str, req: VoiceLibraryTestReques
             raise ValueError(f"Confirm the engine for library voice '{voice.name}' before testing it.")
         if req.engine is not None and req.engine != voice.engine:
             raise ValueError(f"Library voice '{voice.name}' uses {voice.engine}, not {req.engine}.")
+
+        if req.async_mode:
+            # Validate above (400/404 stay synchronous), then hand synthesis to
+            # a background task so proxies never hold the request open across a
+            # cold model load.
+            async_task_id = (task_id or "").strip() or f"preview_{uuid.uuid4().hex}"
+            _set_task(async_task_id, "running", f"Synthesizing with {voice.engine}…", 5, stage="Synthesizing")
+            preview_path = get_library_voice_preview_path(voice_id)
+            is_clone_engine = voice.engine in {"f5-tts", "chatterbox", "qwen3-tts"}
+            background_tasks.add_task(
+                _run_async_tts_preview,
+                task_id=async_task_id,
+                text=req.text[:500],
+                output_path=preview_path,
+                engine=voice.engine,
+                voice=voice.id if is_clone_engine else voice.provider_voice_id,
+                speed=req.speed if req.speed is not None else voice.speed,
+                temperature=req.temperature if req.temperature is not None else voice.temperature,
+                exaggeration=req.exaggeration if req.exaggeration is not None else voice.exaggeration,
+                cfg_weight=req.cfg_weight if req.cfg_weight is not None else voice.cfg_weight,
+                voice_sample_path=get_library_voice_sample_path(voice_id) if is_clone_engine else None,
+                voice_reference_text=(req.reference_text or voice.reference_text or None) if voice.engine in {"f5-tts", "qwen3-tts"} else None,
+            )
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "task_id": async_task_id,
+                    "audio_url": f"/api/tts/preview-audio/{async_task_id}",
+                },
+            )
 
         if task_id:
             _set_task(task_id, "running", f"Synthesizing with {voice.engine}…", 5, stage="Synthesizing")

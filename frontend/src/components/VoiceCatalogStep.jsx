@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import {
+  formatHttpErrorMessage,
   getProject,
   getVoices,
   listLibraryVoices,
@@ -227,9 +228,7 @@ export default function VoiceCatalogStep({
       )
       if (!response.ok) {
         const text = await response.text()
-        let detail = text
-        try { detail = JSON.parse(text).detail || text } catch { /* use response text */ }
-        throw new Error(detail)
+        throw new Error(formatHttpErrorMessage(response.status, response.statusText, text))
       }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)

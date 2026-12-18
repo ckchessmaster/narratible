@@ -1,3 +1,5 @@
+import asyncio
+import gc
 import logging
 import re
 import sys
@@ -252,6 +254,65 @@ _F5_REFERENCE_PLACEHOLDER_TEXT = "This is only used while preparing the referenc
 _MIN_F5_REFERENCE_CHARS_PER_SECOND = 2.0
 _MAX_F5_REFERENCE_CHARS_PER_SECOND = 18.0
 
+# Serializes TTS model loading. Downloads/constructors run in worker threads
+# (asyncio.to_thread), so the lock only prevents two engines from loading (or
+# racing to evict each other) at the same time; it never blocks the event loop.
+_model_load_lock: Optional[asyncio.Lock] = None
+
+
+def _get_model_load_lock() -> asyncio.Lock:
+    """Lazily create the model-load lock (safe across event loops)."""
+    global _model_load_lock
+    if _model_load_lock is None:
+        _model_load_lock = asyncio.Lock()
+    return _model_load_lock
+
+
+def _free_cuda_memory() -> None:
+    """Reclaim GPU memory, collecting Python references first.
+
+    gc.collect() must run BEFORE torch.cuda.empty_cache(): tensors held by
+    live Python objects survive empty_cache(), so calling it first would hand
+    back little or no VRAM on tight vGPU slices (e.g. 3.5 GB on kube-host-07).
+    """
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def _release_other_tts_models(keep: Optional[str] = None) -> None:
+    """Drop every cached TTS model except *keep*, then free GPU memory.
+
+    Callers pass the model they are about to load ("kokoro", "f5-tts",
+    "chatterbox", or "qwen3-tts"); keep=None clears everything.
+    """
+    global _kokoro_pipeline, _f5tts_model, _chatterbox_model, _chatterbox_model_device, _qwen3_tts_model, _qwen3_tts_model_device, _whisper_model, _whisper_processor
+    released = False
+    if keep != "kokoro" and _kokoro_pipeline is not None:
+        _kokoro_pipeline = None
+        released = True
+    if keep != "f5-tts" and _f5tts_model is not None:
+        _f5tts_model = None
+        released = True
+    if keep != "chatterbox" and _chatterbox_model is not None:
+        _chatterbox_model = None
+        _chatterbox_model_device = None
+        released = True
+    if keep != "qwen3-tts" and _qwen3_tts_model is not None:
+        _qwen3_tts_model = None
+        _qwen3_tts_model_device = None
+        released = True
+    if keep != "whisper" and _whisper_model is not None:
+        _whisper_model = None
+        _whisper_processor = None
+        released = True
+    if released:
+        _free_cuda_memory()
+
 
 def _build_atempo_filter(speed: float) -> str:
     """Build a chained atempo filter string for speeds outside [0.5, 2.0]."""
@@ -406,35 +467,12 @@ def _f5_reference_was_clipped(
 
 def unload_tts():
     """Explicitly unload TTS models to free up VRAM."""
-    global _kokoro_pipeline, _f5tts_model, _chatterbox_model, _chatterbox_model_device, _qwen3_tts_model, _qwen3_tts_model_device, _whisper_model, _whisper_processor
-    import gc
-    freed = False
-    if _kokoro_pipeline is not None:
-        _kokoro_pipeline = None
-        freed = True
-    if _f5tts_model is not None:
-        _f5tts_model = None
-        freed = True
-    if _chatterbox_model is not None:
-        _chatterbox_model = None
-        _chatterbox_model_device = None
-        freed = True
-    if _qwen3_tts_model is not None:
-        _qwen3_tts_model = None
-        _qwen3_tts_model_device = None
-        freed = True
-    if _whisper_model is not None:
-        _whisper_model = None
-        _whisper_processor = None
-        freed = True
+    freed = any(
+        model is not None
+        for model in (_kokoro_pipeline, _f5tts_model, _chatterbox_model, _qwen3_tts_model, _whisper_model)
+    )
+    _release_other_tts_models()
     if freed:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
-        gc.collect()
         logger.info("Unloaded TTS models to free VRAM.")
     try:
         from .runtime_workers import shutdown_runtime_workers
@@ -564,57 +602,55 @@ async def synthesize_speech(
             )
 
         if _kokoro_pipeline is None:
-            # Drop F5-TTS to save VRAM before loading Kokoro
-            if _f5tts_model is not None:
-                _f5tts_model = None
-                torch.cuda.empty_cache()
-            if _chatterbox_model is not None:
-                _chatterbox_model = None
-                torch.cuda.empty_cache()
-            if _qwen3_tts_model is not None:
-                _qwen3_tts_model = None
-                torch.cuda.empty_cache()
+            # Serialize loads and do them off the event loop: the first run
+            # downloads ~300 MB, and blocking the loop here would stall
+            # /api/health long enough for Kubernetes to drop the pod (520s).
+            async with _get_model_load_lock():
+                if _kokoro_pipeline is None:
+                    # Drop other engines to save VRAM before loading Kokoro
+                    _release_other_tts_models(keep="kokoro")
 
-            from .config import get_device_string
-            device = get_device_string()
-            # Check if this looks like a first-time download by inspecting HF cache
-            try:
-                import os
-                hf_cache = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
-                kokoro_cache = hf_cache / "hub" / "models--hexgrad--Kokoro-82M"
-                is_first_run = not kokoro_cache.exists()
-            except Exception:
-                is_first_run = False
-            if progress_cb:
-                progress_cb("Downloading Kokoro model (first run, ~300 MB)…" if is_first_run else "Loading Kokoro model into GPU…", 0)
+                    from .config import get_device_string
+                    device = get_device_string()
+                    # Check if this looks like a first-time download by inspecting HF cache
+                    try:
+                        import os
+                        hf_cache = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
+                        kokoro_cache = hf_cache / "hub" / "models--hexgrad--Kokoro-82M"
+                        is_first_run = not kokoro_cache.exists()
+                    except Exception:
+                        is_first_run = False
+                    if progress_cb:
+                        progress_cb("Downloading Kokoro model (first run, ~300 MB)…" if is_first_run else "Loading Kokoro model into GPU…", 0)
 
-            logger.info(f"Loading Kokoro pipeline on {device}")
-            # trf=False: use en_core_web_sm (smaller) instead of en_core_web_trf.
-            # In a frozen build spacy.util.is_package() can return False for
-            # bundled models because importlib.metadata doesn't enumerate frozen
-            # packages reliably. Patch it so the download is never triggered.
-            try:
-                import sys as _sys
-                if getattr(_sys, 'frozen', False):
-                    import spacy.util as _spacy_util
-                    _real_is_package = _spacy_util.is_package
-                    _spacy_util.is_package = (
-                        lambda name: True
-                        if name in ('en_core_web_sm', 'en_core_web_trf')
-                        else _real_is_package(name)
-                    )
-            except Exception:
-                pass
-            try:
-                _kokoro_pipeline = KPipeline(lang_code="a", device=device, trf=False)
-            except SystemExit as e:
-                raise RuntimeError(
-                    "Kokoro failed to load: the spaCy language model (en_core_web_sm) "
-                    "could not be found or downloaded. "
-                    f"(SystemExit {e})"
-                ) from e
+                    logger.info(f"Loading Kokoro pipeline on {device}")
+                    # trf=False: use en_core_web_sm (smaller) instead of en_core_web_trf.
+                    # In a frozen build spacy.util.is_package() can return False for
+                    # bundled models because importlib.metadata doesn't enumerate frozen
+                    # packages reliably. Patch it so the download is never triggered.
+                    try:
+                        import sys as _sys
+                        if getattr(_sys, 'frozen', False):
+                            import spacy.util as _spacy_util
+                            _real_is_package = _spacy_util.is_package
+                            _spacy_util.is_package = (
+                                lambda name: True
+                                if name in ('en_core_web_sm', 'en_core_web_trf')
+                                else _real_is_package(name)
+                            )
+                    except Exception:
+                        pass
+                    try:
+                        _kokoro_pipeline = await asyncio.to_thread(
+                            lambda: KPipeline(lang_code="a", device=device, trf=False)
+                        )
+                    except SystemExit as e:
+                        raise RuntimeError(
+                            "Kokoro failed to load: the spaCy language model (en_core_web_sm) "
+                            "could not be found or downloaded. "
+                            f"(SystemExit {e})"
+                        ) from e
 
-        import asyncio
         loop = asyncio.get_event_loop()
 
         def _infer_kokoro():
@@ -769,33 +805,31 @@ async def _synthesize_qwen3_tts(
         )
         _qwen3_tts_model = None
         _qwen3_tts_model_device = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _free_cuda_memory()
 
     if _qwen3_tts_model is None:
-        _kokoro_pipeline = None
-        _f5tts_model = None
-        _chatterbox_model = None
-        _chatterbox_model_device = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        # Download/load runs in a worker thread so /api/health (and the K8s
+        # probes behind it) keep responding during a multi-GB cold load.
+        async with _get_model_load_lock():
+            if _qwen3_tts_model is None:
+                _release_other_tts_models(keep="qwen3-tts")
 
-        if progress_cb:
-            progress_cb("Loading Qwen3-TTS model (first run downloads ~4 GB)...", 0)
-        supports_bfloat16 = getattr(torch.cuda, "is_bf16_supported", lambda: False)
-        if device.startswith("cuda"):
-            dtype = torch.bfloat16 if supports_bfloat16() else torch.float16
-        else:
-            dtype = torch.float32
-        logger.info("Loading Qwen3-TTS model %s on %s", _QWEN3_TTS_MODEL_ID, device)
-        _qwen3_tts_model = Qwen3TTSModel.from_pretrained(
-            _QWEN3_TTS_MODEL_ID,
-            device_map=device,
-            dtype=dtype,
-        )
-        _qwen3_tts_model_device = device
-
-    import asyncio
+                if progress_cb:
+                    progress_cb("Loading Qwen3-TTS model (first run downloads ~4 GB)...", 0)
+                supports_bfloat16 = getattr(torch.cuda, "is_bf16_supported", lambda: False)
+                if device.startswith("cuda"):
+                    dtype = torch.bfloat16 if supports_bfloat16() else torch.float16
+                else:
+                    dtype = torch.float32
+                logger.info("Loading Qwen3-TTS model %s on %s", _QWEN3_TTS_MODEL_ID, device)
+                _qwen3_tts_model = await asyncio.to_thread(
+                    lambda: Qwen3TTSModel.from_pretrained(
+                        _QWEN3_TTS_MODEL_ID,
+                        device_map=device,
+                        dtype=dtype,
+                    )
+                )
+                _qwen3_tts_model_device = device
 
     loop = asyncio.get_event_loop()
 
@@ -951,26 +985,21 @@ async def _synthesize_chatterbox(
         )
         _chatterbox_model = None
         _chatterbox_model_device = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _free_cuda_memory()
     if _chatterbox_model is None:
-        if _kokoro_pipeline is not None:
-            _kokoro_pipeline = None
-        if _f5tts_model is not None:
-            _f5tts_model = None
-        if _qwen3_tts_model is not None:
-            _qwen3_tts_model = None
-            _qwen3_tts_model_device = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        # Download/load runs in a worker thread so /api/health (and the K8s
+        # probes behind it) keep responding during a multi-GB cold load.
+        async with _get_model_load_lock():
+            if _chatterbox_model is None:
+                _release_other_tts_models(keep="chatterbox")
 
-        if progress_cb:
-            progress_cb("Loading Chatterbox model (first run downloads ~3 GB)…", 0)
-        logger.info("Loading Chatterbox on %s", device)
-        _chatterbox_model = ChatterboxTTS.from_pretrained(device=device)
-        _chatterbox_model_device = device
-
-    import asyncio
+                if progress_cb:
+                    progress_cb("Loading Chatterbox model (first run downloads ~3 GB)…", 0)
+                logger.info("Loading Chatterbox on %s", device)
+                _chatterbox_model = await asyncio.to_thread(
+                    lambda: ChatterboxTTS.from_pretrained(device=device)
+                )
+                _chatterbox_model_device = device
 
     loop = asyncio.get_event_loop()
 
@@ -1090,40 +1119,34 @@ async def _synthesize_f5tts(
         )
 
     if _f5tts_model is None:
-        # Drop Kokoro to save VRAM before loading F5-TTS
-        global _kokoro_pipeline
-        if _kokoro_pipeline is not None:
-            _kokoro_pipeline = None
-            torch.cuda.empty_cache()
-        if _chatterbox_model is not None:
-            _chatterbox_model = None
-            torch.cuda.empty_cache()
-        if _qwen3_tts_model is not None:
-            _qwen3_tts_model = None
-            _qwen3_tts_model_device = None
-            torch.cuda.empty_cache()
+        # Download/load runs in a worker thread so /api/health (and the K8s
+        # probes behind it) keep responding during the ~1.35 GB cold load that
+        # previously froze Uvicorn's event loop and caused Cloudflare 520s.
+        async with _get_model_load_lock():
+            if _f5tts_model is None:
+                # Drop other engines to save VRAM before loading F5-TTS
+                _release_other_tts_models(keep="f5-tts")
 
-        from .config import get_device_string
-        device = get_device_string()
-        # Detect first-run download
-        try:
-            import os
-            hf_cache = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
-            f5_cache = hf_cache / "hub" / "models--SWivid--F5-TTS"
-            is_first_run = not f5_cache.exists()
-        except Exception:
-            is_first_run = False
-        if progress_cb:
-            progress_cb("Downloading F5-TTS model (first run, ~800 MB)…" if is_first_run else "Loading F5-TTS model into GPU…", 0)
+                from .config import get_device_string
+                device = get_device_string()
+                # Detect first-run download
+                try:
+                    import os
+                    hf_cache = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
+                    f5_cache = hf_cache / "hub" / "models--SWivid--F5-TTS"
+                    is_first_run = not f5_cache.exists()
+                except Exception:
+                    is_first_run = False
+                if progress_cb:
+                    progress_cb("Downloading F5-TTS model (first run, ~800 MB)…" if is_first_run else "Loading F5-TTS model into GPU…", 0)
 
-        logger.info(f"Loading F5-TTS model on {device} (first run downloads ~800 MB)…")
-        _f5tts_model = F5TTS(device=device)
-        logger.info(f"F5-TTS loaded on {device}")
+                logger.info(f"Loading F5-TTS model on {device} (first run downloads ~800 MB)…")
+                _f5tts_model = await asyncio.to_thread(lambda: F5TTS(device=device))
+                logger.info(f"F5-TTS loaded on {device}")
 
     logger.info(f"F5-TTS cloning from {voice_sample_path}")
 
     # F5-TTS inference — runs in a thread to avoid blocking the event loop
-    import asyncio
     loop = asyncio.get_event_loop()
 
     def _infer():
@@ -1210,18 +1233,19 @@ async def _synthesize_f5tts(
                     _whisper_processor = WhisperProcessor.from_pretrained(
                         "openai/whisper-base"
                     )
+                    # Whisper deliberately stays on CPU: F5-TTS already
+                    # occupies the GPU, and on 3.5 GB vGPU slices loading
+                    # Whisper alongside it risks VRAM exhaustion (CUDA OOM).
+                    # CPU transcription of a ~10 s reference clip costs only a
+                    # couple of seconds.
                     _whisper_model = WhisperForConditionalGeneration.from_pretrained(
                         "openai/whisper-base"
                     )
-                    if torch.cuda.is_available():
-                        _whisper_model = _whisper_model.to("cuda")
 
                 inputs = _whisper_processor(
                     asr_arr, sampling_rate=16000, return_tensors="pt"
                 )
                 input_features = inputs.input_features
-                if torch.cuda.is_available():
-                    input_features = input_features.to("cuda")
                 with torch.no_grad():
                     generated_ids = _whisper_model.generate(input_features)
                 transcribed_ref_text = _whisper_processor.batch_decode(

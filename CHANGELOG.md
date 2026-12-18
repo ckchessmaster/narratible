@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.9.1 - 2026-12-18
+
+### Deployment & Kubernetes
+- Fixed Kokoro startup on NVIDIA vGPU slices: the Helm chart's default `backend.pytorchCudaAllocConf` changed from `expandable_segments:True` to `max_split_size_mb:128`. PyTorch expandable segments require CUDA Virtual Memory Management (`cuMemCreate`/`cuMemMap`), which vGPU slices do not support, so model loading failed with `CUDA error: operation not supported`.
+- Added `CACHED_PATH_CACHE_ROOT=<hf-cache mountPath>/cached_path` to the backend Deployment so `f5-tts`' ~1.35 GB `cached_path` downloads land on the 30 GiB `hf-cache` PVC instead of the 5 GiB `config` PVC (`~/.cache/cached_path`).
+
+### Bugfixes
+- Fixed the F5-TTS Cloudflare 520 caused by the backend pod freezing during cold model loads: Kokoro, F5-TTS, Chatterbox, and Qwen3-TTS constructors/downloads now run in worker threads behind a shared load lock, so `/api/health` (and the Kubernetes readiness/liveness probes behind it) keep responding while a model loads.
+- Engine switching now calls `gc.collect()` **before** `torch.cuda.empty_cache()` so evicted models actually release their VRAM, and F5-TTS reference transcription keeps `openai/whisper-base` on CPU so it never competes with F5-TTS for a 3.5 GB vGPU's VRAM budget.
+- Voice preview endpoints (`/tts/preview`, `/voice-library/test-draft`, `/voice-library/{voice_id}/test`) accept `async_mode=true`: they validate input immediately, return `202` with `{task_id, audio_url}`, run synthesis as a background task, and serve the finished audio from the new `GET /api/tts/preview-audio/{task_id}` endpoint (bounded registry with TTL/cap eviction; draft temp directories are cleaned up after retrieval). The synchronous audio response remains the default for direct API callers.
+- The frontend preview helpers now use the async flow (202 + task polling + audio fetch) so no single HTTP request stays open across a cold download, avoiding Cloudflare 520/524 cutoffs; the UI keeps showing live synthesis progress.
+- Frontend error handling no longer dumps raw Cloudflare/nginx HTML error pages into toasts: a shared `formatHttpErrorMessage` helper extracts JSON `detail`/`message`, summarizes HTML error pages (e.g. `HTTP 520: Web server is returning an unknown error`), and truncates oversized plain-text bodies.
+
+### Local & desktop impact
+- Local dev and the Windows desktop EXE keep working unchanged: async previews are opt-in per request (the frontend opts in), synchronous preview callers are unaffected, offloaded model loading keeps the local backend responsive during downloads, and F5-TTS reference transcription is ~1–2 s slower on CPU when no saved transcript exists (in exchange for ~300–500 MB less VRAM). Helm chart changes do not affect local runs.
+
 ## v1.8.2 - 2026-12-17
 
 ### Deployment & Kubernetes

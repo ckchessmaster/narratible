@@ -49,8 +49,14 @@ backend:
     pullPolicy: IfNotPresent
   port: 8000
   uvicornAccessLog: "0"
-  # Minimize CUDA allocator fragmentation on 3.5 GB vGPU slices (e.g. GTX 1080 Ti).
-  pytorchCudaAllocConf: "expandable_segments:True"
+  # Reduce CUDA allocator fragmentation on 3.5 GB vGPU slices (e.g. GTX 1080 Ti).
+  # NOTE: do not use "expandable_segments:True" here — PyTorch expandable
+  # segments rely on CUDA Virtual Memory Management (cuMemCreate/cuMemMap),
+  # which NVIDIA vGPU slices do not support, so Kokoro/F5-TTS fail at startup
+  # with "CUDA error: operation not supported". max_split_size_mb:128 keeps
+  # large contiguous allocations available without VMM. Set to "" to unset
+  # PYTORCH_CUDA_ALLOC_CONF entirely.
+  pytorchCudaAllocConf: "max_split_size_mb:128"
   extraEnv: []
 
   gpu:

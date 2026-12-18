@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import BackgroundTasks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -224,6 +225,7 @@ def test_voice_library_test_ignores_request_reference_text(tmp_path, monkeypatch
                 exaggeration=0.65,
                 cfg_weight=0.25,
             ),
+            BackgroundTasks(),
         )
     )
 
