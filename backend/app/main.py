@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from .config import AppConfig, load_config, save_config, get_device_string
 from .logging_config import configure_logging
+from .auth import AuthMiddleware, create_auth_router, validate_auth_startup
 from .mcp_server import create_mcp_server
 from .mcp_auth import generate_pat, list_tokens, revoke_token, validate_token
 from .version import APP_VERSION
@@ -137,6 +138,7 @@ except TypeError:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_auth_startup()
     try:
         async with mcp_server.session_manager.run():
             yield
@@ -190,6 +192,10 @@ cors_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
 if getattr(sys, 'frozen', False):
     cors_origins.append("*")
 
+# AuthMiddleware is registered BEFORE CORSMiddleware: Starlette executes
+# middleware LIFO, so CORS wraps auth and 401/403 responses still get CORS
+# headers. Auth is a no-op unless AUTH_MODE=oidc (Helm deployments only).
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -197,6 +203,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(create_auth_router())
 
 def _set_task(task_id: str, status: str, message: str = None, progress: int = None, is_cancelled: bool = False, append_output: str = None, stage: str = None):
     existing = _tasks.get(task_id, {})

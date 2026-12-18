@@ -58,6 +58,49 @@ spec:
               value: {{ .Values.backend.uvicornAccessLog | quote }}
             - name: HF_HOME
               value: {{ .Values.backend.persistence.hfCache.mountPath | quote }}
+            {{- if .Values.auth.enabled }}
+            {{- $authSecretName := include "narratible.authSecretName" . }}
+            - name: AUTH_MODE
+              value: "oidc"
+            - name: OIDC_ISSUER_URL
+              value: {{ required "auth.oidc.issuerUrl is required when auth.enabled=true" .Values.auth.oidc.issuerUrl | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "auth.oidc.clientId is required when auth.enabled=true" .Values.auth.oidc.clientId | quote }}
+            {{- if .Values.auth.oidc.redirectUri }}
+            - name: OIDC_REDIRECT_URI
+              value: {{ .Values.auth.oidc.redirectUri | quote }}
+            {{- end }}
+            - name: OIDC_SCOPES
+              value: {{ .Values.auth.oidc.scopes | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .Values.auth.oidc.groupsClaim | quote }}
+            {{- if .Values.auth.oidc.allowedGroups }}
+            - name: OIDC_ALLOWED_GROUPS
+              value: {{ .Values.auth.oidc.allowedGroups | join "," | quote }}
+            {{- end }}
+            - name: OIDC_PROVIDER_NAME
+              value: {{ .Values.auth.providerName | quote }}
+            - name: OIDC_END_SESSION_LOGOUT
+              value: {{ .Values.auth.oidc.endSessionLogout | quote }}
+            - name: AUTH_SESSION_TTL_SECONDS
+              value: {{ mul (int .Values.auth.sessionTtlHours) 3600 | quote }}
+            - name: AUTH_COOKIE_SECURE
+              value: {{ .Values.auth.cookieSecure | quote }}
+            {{- if or .Values.auth.clientSecret .Values.auth.existingSecret }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecretName }}
+                  key: {{ .Values.auth.existingSecretKeys.clientSecret }}
+                  optional: true
+            {{- end }}
+            - name: AUTH_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecretName }}
+                  key: {{ .Values.auth.existingSecretKeys.sessionSecret }}
+                  optional: false
+            {{- end }}
             {{- if .Values.backend.pytorchCudaAllocConf }}
             - name: PYTORCH_CUDA_ALLOC_CONF
               value: {{ .Values.backend.pytorchCudaAllocConf | quote }}

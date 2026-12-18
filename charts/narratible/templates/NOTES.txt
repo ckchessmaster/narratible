@@ -21,7 +21,31 @@ narratible has been deployed!
   - GPU scheduling is DISABLED (Edge-TTS / cloud TTS only).
 {{- end }}
 
-3. MCP Endpoint:
+3. Authentication (OIDC):
+{{- if .Values.auth.enabled }}
+  - OIDC sign-in is ENABLED (provider label: {{ .Values.auth.providerName | quote }}).
+  - Register this redirect URI in your identity provider's client settings:
+    {{- range $host := .Values.ingress.hosts }}
+    {{ if $.Values.ingress.tls }}https{{ else }}http{{ end }}://{{ $host.host }}/api/auth/callback
+    {{- end }}
+  {{- if .Values.auth.oidc.allowedGroups }}
+  - Only users in groups [{{ join ", " .Values.auth.oidc.allowedGroups }}] (claim: {{ .Values.auth.oidc.groupsClaim }}) may sign in.
+  {{- else }}
+  - No group allowlist configured: any authenticated user may sign in.
+  {{- end }}
+  - /api/health (probes) and /mcp (PAT-protected) remain accessible without a session.
+  {{- if .Values.auth.existingSecret }}
+  - Secrets are read from existing Secret {{ .Values.auth.existingSecret | quote }}.
+  {{- else }}
+  - Secrets live in Secret {{ include "narratible.authSecretName" . | quote }} (chart-managed).
+    Inspect/rotate with: kubectl -n {{ .Release.Namespace }} get secret {{ include "narratible.authSecretName" . }} -o yaml
+  {{- end }}
+{{- else }}
+  - Authentication is DISABLED (auth.enabled=false): the UI is open to anyone
+    with network access. Set auth.enabled=true to require OIDC sign-in.
+{{- end }}
+
+4. MCP Endpoint:
 {{- if .Values.frontend.mcpProxyEnabled }}
   - External /mcp proxy is ENABLED through the frontend service/ingress.
   - Enable MCP Server and generate a Personal Access Token in Settings -> MCP Server.

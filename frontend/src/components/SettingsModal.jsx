@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { getSettings, saveSettings, getSystemInfo,
-         validateGeminiKey, validateOpenAIKey, validateHuggingFaceToken } from '../api'
+         validateGeminiKey, validateOpenAIKey, validateHuggingFaceToken, getGeminiModels } from '../api'
 import Coachmark from './Coachmark'
 import LocalEnginesSettings from './LocalEnginesSettings'
 import McpSettings from './McpSettings'
@@ -125,12 +125,7 @@ export default function SettingsModal({ onClose, toast }) {
     if (!key) return
     setFetchingGeminiModels(true)
     try {
-      const res = await fetch(`/api/gemini/models?api_key=${encodeURIComponent(key)}`)
-      if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.detail || 'Failed to fetch models')
-      }
-      const data = await res.json()
+      const data = await getGeminiModels(key)
       setGeminiModels(data.models)
     } catch (e) {
       setGeminiModels(null)
