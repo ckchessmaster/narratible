@@ -568,6 +568,26 @@ def test_open_redirect_next_rejected():
     assert _safe_next_target("/good/path") == "/good/path"
 
 
+@pytest.mark.parametrize("target", [
+    "/\t/evil.com",        # tab: browsers strip it (WHATWG URL spec) -> //evil.com
+    "/ \t/evil.com",       # space+tab combo
+    "/\r\nLocation: http://evil.com",  # CRLF must never reach a Location header
+    "/good\t/path",        # control chars anywhere in the target
+    "/del\x7f/path",       # DEL character
+])
+def test_open_redirect_next_rejects_control_characters(target):
+    assert _safe_next_target(target) == "/"
+
+
+def test_login_next_with_encoded_tab_falls_back(client):
+    """?next=/%09/evil.com (decoded by the framework to '/\\t/evil.com') -> '/'."""
+    res = client.get("/api/auth/login?next=/%09/evil.com", follow_redirects=False)
+    assert res.status_code == 302
+    tx = res.cookies.get(TX_COOKIE_NAME)
+    claims = _verify_cookie(tx, SESSION_SECRET, "oidc_tx")
+    assert claims["next"] == "/"
+
+
 def test_login_next_is_sanitized_in_tx_cookie(client):
     res = client.get("/api/auth/login?next=https://evil.com", follow_redirects=False)
     tx = res.cookies.get(TX_COOKIE_NAME)
@@ -593,6 +613,97 @@ def test_callback_open_redirect_next_falls_back(client, token_endpoint_mock, rsa
     # Flow succeeds but the malicious next is sanitized to "/".
     assert res.status_code == 302
     assert res.headers["location"] == "/"
+    assert res.cookies.get(SESSION_COOKIE)
+
+
+# ── 5b. Confidential-client token exchange (RFC 6749 §2.3 / §2.3.1) ──────────
+
+SPECIAL_SECRET = "s3cr3t:/&?+=# %é-ö"
+
+
+@pytest.fixture
+def confidential_env(env, monkeypatch):
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", SPECIAL_SECRET)
+    reset_oidc_clients()
+    return env
+
+
+def _capture_token_post(monkeypatch, token_response):
+    """Patch httpx.AsyncClient.post to record the token-endpoint request."""
+    import httpx
+
+    captured = {}
+    original_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url, *args, **kwargs):
+        if url.endswith("/token"):
+            captured["url"] = url
+            captured["data"] = kwargs.get("data")
+            captured["headers"] = kwargs.get("headers")
+            return httpx.Response(200, json=token_response)
+        return await original_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    return captured
+
+
+def test_confidential_client_exchanges_code_via_basic_only(
+    monkeypatch, mock_provider, confidential_env
+):
+    """Confidential clients authenticate ONLY via HTTP Basic, form-encoded first.
+
+    - client_id/client_secret must be form-URL-encoded before base64 (the secret
+      contains ':', '/', '&', '+', '%', spaces, and non-ASCII characters), so the
+      decoded credential pair matches urlencoded values joined by ':'.
+    - client_secret must NOT also appear in the request body (RFC 6749 §2.3).
+    """
+    import asyncio
+    from urllib.parse import quote_plus
+
+    settings = load_auth_settings()
+    assert settings.client_secret == SPECIAL_SECRET
+
+    captured = _capture_token_post(monkeypatch, {"id_token": "t", "access_token": "at"})
+    client = OIDCClient(settings)
+    result = asyncio.run(
+        client.exchange_code("auth-code", "verifier-1", "https://app.example.com/api/auth/callback")
+    )
+    assert result["id_token"] == "t"
+
+    # Exactly one credential mechanism: Basic auth, no client_secret in body.
+    assert captured["data"] is not None
+    assert "client_secret" not in captured["data"], \
+        "client_secret must not be sent in the request body alongside Basic auth"
+    assert captured["data"]["client_id"] == CLIENT_ID
+    assert captured["data"]["code_verifier"] == "verifier-1"
+    assert captured["data"]["code"] == "auth-code"
+
+    auth_header = captured["headers"].get("authorization") or captured["headers"].get("Authorization")
+    assert auth_header and auth_header.startswith("Basic ")
+    decoded = base64.b64decode(auth_header.split(None, 1)[1]).decode("utf-8")
+    expected_pair = f"{quote_plus(CLIENT_ID)}:{quote_plus(SPECIAL_SECRET)}"
+    assert decoded == expected_pair, \
+        "Basic credential pair must be form-URL-encoded before base64 (RFC 6749 §2.3.1)"
+    # Sanity: a raw (unencoded) pair would be ambiguous with this secret.
+    assert f"{CLIENT_ID}:{SPECIAL_SECRET}" != decoded
+
+
+def test_confidential_client_full_callback_flow(
+    client, confidential_env, token_endpoint_mock, rsa_keypair
+):
+    """A confidential client (OIDC_CLIENT_SECRET set) completes the whole flow."""
+    qs, tx_cookie = start_login(client)
+    state, nonce = qs["state"][0], qs["nonce"][0]
+    id_token = make_id_token(rsa_keypair, nonce=nonce, sub="user-conf")
+    token_endpoint_mock["token_response"] = {
+        "id_token": id_token, "access_token": "at-c", "token_type": "Bearer"
+    }
+    res = client.get(
+        f"/api/auth/callback?code=c&state={state}",
+        cookies={TX_COOKIE_NAME: tx_cookie},
+        follow_redirects=False,
+    )
+    assert res.status_code == 302
     assert res.cookies.get(SESSION_COOKIE)
 
 

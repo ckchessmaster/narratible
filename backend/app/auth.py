@@ -29,7 +29,7 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 
 import httpx
 import jwt
@@ -264,14 +264,22 @@ def _clear_signed_cookie(response: Response, name: str, settings: AuthSettings,
 # ── Redirect target validation (open-redirect defense) ────────────────────────
 
 def _safe_next_target(raw: Optional[str]) -> str:
-    """Only allow relative paths: must start with a single '/'."""
+    """Only allow relative paths: must start with a single '/'.
+
+    ASCII control characters (including \\t, \\r, \\n — e.g. from ``?next=/%09/evil.com``)
+    are rejected: browsers strip them per the WHATWG URL spec (which can turn a
+    same-site path into an off-site host) and CR/LF must never reach a
+    ``Location`` response header.
+    """
     if not raw:
         return "/"
     target = raw.strip()
     if not target.startswith("/") or target.startswith("//") or target.startswith("/\\"):
         return "/"
-    # Strip any fragment/query the IdP might echo back — keep path + query only.
     if "\\" in target:
+        return "/"
+    # Reject any control character or DEL anywhere in the target.
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target):
         return "/"
     return target
 
@@ -456,11 +464,14 @@ class OIDCClient:
             "code_verifier": code_verifier,
         }
         if self.settings.client_secret:
-            # Confidential client: send client_secret as Basic auth (RFC 6749 §2.3.1)
+            # Confidential client (RFC 6749 §2.3.1): authenticate ONLY via
+            # HTTP Basic, with client_id/client_secret form-URL-encoded before
+            # base64 encoding (secrets may contain ':', '&', '+', '/', '%').
+            # The secret must NOT also appear in the request body — sending
+            # both credentials is disallowed and breaks strict providers.
             basic = base64.b64encode(
-                f"{self.settings.client_id}:{self.settings.client_secret}".encode()
+                f"{quote_plus(self.settings.client_id)}:{quote_plus(self.settings.client_secret)}".encode("ascii")
             ).decode("ascii")
-            data["client_secret"] = self.settings.client_secret
             headers = {"Authorization": f"Basic {basic}"}
         else:
             headers = {}
