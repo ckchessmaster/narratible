@@ -83,7 +83,10 @@ def test_tts_preview_async_mode_returns_202_then_serves_audio(tmp_path, monkeypa
     audio = asyncio.run(main.api_get_preview_audio(task_id))
     assert isinstance(audio, FileResponse)
     assert Path(audio.path).read_bytes() == b"fake-audio"
-    # Fetched entries leave the registry, so a repeat fetch 404s.
+    # The registry entry survives until the response is sent (FileResponse
+    # streams lazily), then background() consumes it and a repeat fetch 404s.
+    assert task_id in main._preview_audio_files
+    asyncio.run(audio.background())
     assert task_id not in main._preview_audio_files
     with pytest.raises(Exception) as exc_info:
         asyncio.run(main.api_get_preview_audio(task_id))
@@ -177,8 +180,15 @@ def test_test_draft_async_mode_cleans_temp_dir_after_fetch(monkeypatch):
     assert audio.background is not None
     temp_dir = Path(audio.path).parent
     assert temp_dir.name.startswith("narratible_voice_test_")
+    # Regression: the temp dir and audio file must still exist when the
+    # FileResponse is returned — deleting before the response is streamed
+    # truncated draft previews to nothing.
+    assert temp_dir.exists()
+    assert Path(audio.path).read_bytes() == b"fake-audio"
+    assert task_id in main._preview_audio_files
     asyncio.run(audio.background())
     assert not temp_dir.exists()
+    assert task_id not in main._preview_audio_files
 
 
 def test_test_draft_async_mode_cleans_temp_dir_on_error(monkeypatch):
@@ -269,8 +279,13 @@ def test_library_voice_test_async_mode_returns_202_then_serves_audio(tmp_path, m
 
     audio = asyncio.run(main.api_get_preview_audio(task_id))
     assert Path(audio.path) == preview_path
-    # Library previews persist (no temp dir), so no cleanup task is attached.
-    assert audio.background is None
+    # Library previews persist on disk (no temp dir to clean), but the fetch
+    # still consumes the registry entry after the response is sent.
+    assert audio.background is not None
+    assert task_id in main._preview_audio_files
+    asyncio.run(audio.background())
+    assert task_id not in main._preview_audio_files
+    assert preview_path.exists()
 
 
 def test_register_preview_audio_evicts_oldest_entries(tmp_path, monkeypatch):

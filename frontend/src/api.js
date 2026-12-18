@@ -1,5 +1,5 @@
 const BASE = '/api'
-const parsedPollIntervalMs = Number.parseInt(import.meta.env.VITE_TASK_POLL_INTERVAL_MS ?? '2000', 10)
+const parsedPollIntervalMs = Number.parseInt(import.meta.env?.VITE_TASK_POLL_INTERVAL_MS ?? '2000', 10)
 const DEFAULT_TASK_POLL_INTERVAL_MS = Number.isFinite(parsedPollIntervalMs) && parsedPollIntervalMs > 0
   ? parsedPollIntervalMs
   : 2000
@@ -261,7 +261,10 @@ export const getVoices = (engine = 'edge-tts') => request('GET', `/tts/voices?en
 // cold model download — Cloudflare cuts those off with 520/524), poll the
 // task for progress, then fetch the finished audio. Resolves with the audio
 // Response (has .ok / .blob()) so callers are unchanged.
-async function fetchAsyncPreviewAudio(postRes, requestPath, onProgress) {
+async function fetchAsyncPreviewAudio(previewPromise, requestPath, onProgress) {
+  // Await the POST fetch itself before inspecting the response — callers pass
+  // the in-flight promise, and accessing .ok/.text() on it would throw.
+  const postRes = await previewPromise
   handleUnauthorized(postRes, requestPath)
   if (!postRes.ok) {
     const text = await postRes.text()

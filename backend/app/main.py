@@ -3201,13 +3201,21 @@ async def api_get_preview_audio(task_id: str):
             detail="Preview audio is no longer available. Please preview again.",
         )
     audio_path, cleanup_dir, _ = entry
-    _evict_preview_audio_entry(task_id)
-    background = (
-        BackgroundTask(lambda: shutil.rmtree(cleanup_dir, ignore_errors=True))
-        if cleanup_dir is not None
-        else None
+
+    # Clean up only AFTER the response has been sent: Starlette's FileResponse
+    # streams the file lazily, so evicting (and rmtree-ing the temp dir) before
+    # returning would delete the audio mid-stream for draft previews.
+    def _cleanup_after_send():
+        _preview_audio_files.pop(task_id, None)
+        if cleanup_dir is not None:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+    return FileResponse(
+        audio_path,
+        media_type="audio/mpeg",
+        filename="preview.mp3",
+        background=BackgroundTask(_cleanup_after_send),
     )
-    return FileResponse(audio_path, media_type="audio/mpeg", filename="preview.mp3", background=background)
 
 
 @app.post("/api/projects/{project_id}/tts/preview")
