@@ -6,6 +6,7 @@ import {
   deleteLibraryVoice,
   deleteLibraryVoiceSample,
   enhanceLibraryVoiceSample,
+  formatHttpErrorMessage,
   getVoices,
   listLibraryVoices,
   setLibraryVoiceSample,
@@ -51,12 +52,7 @@ const isCloneEngine = engine => engine === 'f5-tts' || engine === 'chatterbox' |
 
 async function responseError(response) {
   const text = await response.text()
-  try {
-    const data = JSON.parse(text)
-    return new Error(data.detail || data.message || text || response.statusText)
-  } catch {
-    return new Error(text || response.statusText)
-  }
+  return new Error(formatHttpErrorMessage(response.status, response.statusText, text))
 }
 
 function draftFromVoice(voice) {

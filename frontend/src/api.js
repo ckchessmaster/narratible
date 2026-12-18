@@ -1,5 +1,5 @@
 const BASE = '/api'
-const parsedPollIntervalMs = Number.parseInt(import.meta.env.VITE_TASK_POLL_INTERVAL_MS ?? '2000', 10)
+const parsedPollIntervalMs = Number.parseInt(import.meta.env?.VITE_TASK_POLL_INTERVAL_MS ?? '2000', 10)
 const DEFAULT_TASK_POLL_INTERVAL_MS = Number.isFinite(parsedPollIntervalMs) && parsedPollIntervalMs > 0
   ? parsedPollIntervalMs
   : 2000
@@ -20,6 +20,42 @@ function handleUnauthorized(res, path) {
   }
 }
 
+// Turns an HTTP error response body into a short human-readable message.
+// Proxies (Cloudflare 520/524, nginx 502/504) return full HTML error pages,
+// which must never be dumped verbatim into UI toasts.
+export function formatHttpErrorMessage(status, statusText, text = '') {
+  const raw = (text || '').trim()
+  const httpFallback = () => {
+    const parts = []
+    if (status) parts.push(`HTTP ${status}`)
+    if (statusText) parts.push(statusText)
+    return parts.length ? parts.join(': ') : 'The request failed.'
+  }
+  if (!raw) return httpFallback()
+  try {
+    const parsed = JSON.parse(raw)
+    const detail = parsed && (parsed.detail ?? parsed.message)
+    if (typeof detail === 'string' && detail.trim()) return detail.trim()
+  } catch {
+    // Not JSON — fall through to HTML/plain-text handling below
+  }
+  if (/<html[\s>]/i.test(raw) || /<\/(?:html|body|div)>/i.test(raw)) {
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    const title = titleMatch
+      ? titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      : ''
+    // Cloudflare/nginx titles often look like "example.com | 520: Web server is returning an unknown error".
+    const titled = title.match(/(?:^|\|)\s*(\d{3}):\s*(.+)$/)
+    if (titled) return `HTTP ${titled[1]}: ${titled[2]}`
+    if (title) return status ? `HTTP ${status}: ${title}` : title
+    return status
+      ? `HTTP ${status}: The server returned an unexpected error page (likely a temporary proxy or gateway issue). Please try again.`
+      : 'The server returned an unexpected error page. Please try again.'
+  }
+  if (raw.length > 300) return `${raw.slice(0, 300).trim()}…`
+  return raw
+}
+
 async function request(method, path, body, isFormData = false, signal = undefined) {
   const opts = { method, headers: {}, signal }
   if (body) {
@@ -33,15 +69,9 @@ async function request(method, path, body, isFormData = false, signal = undefine
   const res = await fetch(`${BASE}${path}`, opts)
   handleUnauthorized(res, path)
   if (!res.ok) {
-      const text = await res.text()
-      try {
-        const j = JSON.parse(text)
-        throw new Error(j.detail || j.message || res.statusText)
-      } catch (e) {
-        if (e instanceof SyntaxError) throw new Error(text || res.statusText, { cause: e })
-        throw e
-      }
-    }
+    const text = await res.text()
+    throw new Error(formatHttpErrorMessage(res.status, res.statusText, text))
+  }
   if (res.status === 204) return null
   return res.json()
 }
@@ -225,24 +255,38 @@ export const uploadCover = (projectId, file) => {
 
 // TTS
 export const getVoices = (engine = 'edge-tts') => request('GET', `/tts/voices?engine=${engine}`)
-export const ttsPreview = async (projectId, text, engine, voice, speed, chatterbox = {}, enabledModules = null, onProgress = null) => {
-  const taskId = `preview_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-  let pollInterval = null
 
-  if (onProgress) {
-    onProgress({ progress: 5, message: `Synthesizing with ${engine}…` })
-    pollInterval = setInterval(async () => {
-      try {
-        const t = await getTask(taskId)
-        if (t && onProgress) onProgress(t)
-      } catch {
-        // Ignore transient polling errors during preview synthesis
-      }
-    }, 350)
+// Shared async_mode preview flow: POST the preview request (the backend
+// replies 202 immediately instead of holding the connection open across a
+// cold model download — Cloudflare cuts those off with 520/524), poll the
+// task for progress, then fetch the finished audio. Resolves with the audio
+// Response (has .ok / .blob()) so callers are unchanged.
+async function fetchAsyncPreviewAudio(previewPromise, requestPath, onProgress) {
+  // Await the POST fetch itself before inspecting the response — callers pass
+  // the in-flight promise, and accessing .ok/.text() on it would throw.
+  const postRes = await previewPromise
+  handleUnauthorized(postRes, requestPath)
+  if (!postRes.ok) {
+    const text = await postRes.text()
+    throw new Error(formatHttpErrorMessage(postRes.status, postRes.statusText, text))
   }
+  const { task_id: taskId, audio_url: audioUrl } = await postRes.json()
+  await pollTask(taskId, (task) => {
+    if (onProgress && task) onProgress(task)
+  }, 350)
+  const audioRes = await fetch(audioUrl)
+  handleUnauthorized(audioRes, audioUrl)
+  if (!audioRes.ok) {
+    const text = await audioRes.text()
+    throw new Error(formatHttpErrorMessage(audioRes.status, audioRes.statusText, text))
+  }
+  return audioRes
+}
 
-  try {
-    const res = await fetch(`${BASE}/projects/${projectId}/tts/preview`, {
+export const ttsPreview = (projectId, text, engine, voice, speed, chatterbox = {}, enabledModules = null, onProgress = null) => {
+  if (onProgress) onProgress({ progress: 5, message: `Synthesizing with ${engine}…` })
+  return fetchAsyncPreviewAudio(
+    fetch(`${BASE}/projects/${projectId}/tts/preview`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -252,15 +296,12 @@ export const ttsPreview = async (projectId, text, engine, voice, speed, chatterb
         speed,
         ...chatterbox,
         ...(enabledModules ? { enabled_modules: enabledModules } : {}),
-        preview_task_id: taskId,
+        async_mode: true,
       }),
-    })
-    handleUnauthorized(res, `/projects/${projectId}/tts/preview`)
-    if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
-    return res
-  } finally {
-    if (pollInterval) clearInterval(pollInterval)
-  }
+    }),
+    `/projects/${projectId}/tts/preview`,
+    onProgress,
+  )
 }
 export const ttsDebugText = (projectId, text, engine, voice, speed, enabledModules = null) =>
   request('POST', `/projects/${projectId}/tts/debug-text`, {
@@ -311,76 +352,42 @@ export const enhanceLibraryVoiceSample = (id, options = {}) =>
   })
 export const deleteLibraryVoiceSample = (id, sampleFilename) =>
   request('DELETE', `/voice-library/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleFilename)}`)
-export const testDraftLibraryVoice = async (
+export const testDraftLibraryVoice = (
   { text, engine, provider_voice_id, reference_text, speed, temperature, exaggeration, cfg_weight, file },
   onProgress = null
 ) => {
-  const taskId = `preview_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-  let pollInterval = null
-
-  if (onProgress) {
-    onProgress({ progress: 5, message: `Synthesizing with ${engine || 'f5-tts'}…` })
-    pollInterval = setInterval(async () => {
-      try {
-        const t = await getTask(taskId)
-        if (t && onProgress) onProgress(t)
-      } catch {
-        // Ignore transient polling errors during draft voice preview
-      }
-    }, 350)
-  }
-
-  try {
-    const fd = new FormData()
-    fd.append('text', text)
-    fd.append('engine', engine || 'f5-tts')
-    fd.append('provider_voice_id', provider_voice_id || '')
-    fd.append('reference_text', reference_text || '')
-    fd.append('speed', speed ?? 1.0)
-    fd.append('temperature', temperature ?? 0.7)
-    fd.append('exaggeration', exaggeration ?? 0.5)
-    fd.append('cfg_weight', cfg_weight ?? 0.3)
-    fd.append('preview_task_id', taskId)
-    if (file) fd.append('file', file)
-    const res = await fetch(`${BASE}/voice-library/test-draft`, {
+  if (onProgress) onProgress({ progress: 5, message: `Synthesizing with ${engine || 'f5-tts'}…` })
+  const fd = new FormData()
+  fd.append('text', text)
+  fd.append('engine', engine || 'f5-tts')
+  fd.append('provider_voice_id', provider_voice_id || '')
+  fd.append('reference_text', reference_text || '')
+  fd.append('speed', speed ?? 1.0)
+  fd.append('temperature', temperature ?? 0.7)
+  fd.append('exaggeration', exaggeration ?? 0.5)
+  fd.append('cfg_weight', cfg_weight ?? 0.3)
+  fd.append('async_mode', 'true')
+  if (file) fd.append('file', file)
+  return fetchAsyncPreviewAudio(
+    fetch(`${BASE}/voice-library/test-draft`, {
       method: 'POST',
       body: fd,
-    })
-    handleUnauthorized(res, '/voice-library/test-draft')
-    if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
-    return res
-  } finally {
-    if (pollInterval) clearInterval(pollInterval)
-  }
+    }),
+    '/voice-library/test-draft',
+    onProgress,
+  )
 }
-export const testLibraryVoice = async (id, text, options = {}, onProgress = null) => {
-  const taskId = `preview_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-  let pollInterval = null
-
-  if (onProgress) {
-    onProgress({ progress: 5, message: 'Synthesizing preview…' })
-    pollInterval = setInterval(async () => {
-      try {
-        const t = await getTask(taskId)
-        if (t && onProgress) onProgress(t)
-      } catch {
-        // Ignore transient polling errors during library voice preview
-      }
-    }, 350)
-  }
-
-  try {
-    const res = await fetch(`${BASE}/voice-library/${encodeURIComponent(id)}/test`, {
+export const testLibraryVoice = (id, text, options = {}, onProgress = null) => {
+  if (onProgress) onProgress({ progress: 5, message: 'Synthesizing preview…' })
+  return fetchAsyncPreviewAudio(
+    fetch(`${BASE}/voice-library/${encodeURIComponent(id)}/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, ...options, preview_task_id: taskId }),
-    })
-    handleUnauthorized(res, `/voice-library/${encodeURIComponent(id)}/test`)
-    if (onProgress) onProgress({ progress: 100, message: 'Preview ready.' })
-    return res
-  } finally {
-    if (pollInterval) clearInterval(pollInterval)
-  }
+      body: JSON.stringify({ text, ...options, async_mode: true }),
+    }),
+    `/voice-library/${encodeURIComponent(id)}/test`,
+    onProgress,
+  )
 }
 
 // Voice samples

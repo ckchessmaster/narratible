@@ -26,13 +26,14 @@ Deploy **narratible** (FastAPI GPU backend + React/nginx frontend) on Kubernetes
   - **Kokoro-82M** (~0.4 GB VRAM) fits comfortably.
   - **F5-TTS** (~1.5–2.5 GB VRAM) fits tightly.
   - **Embedded local LLM cleanup** (`requirements-embedded-llm.txt`) is excluded from the default image (`INSTALL_EMBEDDED_LLM=0`) because it will OOM on 3.5 GB VRAM; use a cloud/LAN LLM endpoint instead.
-  - `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` is enabled by default in the chart to minimize CUDA memory fragmentation.
+  - `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:128` is enabled by default in the chart to reduce CUDA memory fragmentation on small vGPU slices.
+  - **Do not** set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`: PyTorch expandable segments require CUDA Virtual Memory Management (`cuMemCreate`/`cuMemMap`), which NVIDIA vGPU slices do not support — model loading fails with `CUDA error: operation not supported`.
 
 ### 2. Storage (Longhorn)
 The backend mounts three `ReadWriteOnce` PVCs (`strategy.type: Recreate` ensures clean volume detach/attach on updates):
 - `projects` (`20Gi`, `/app/projects`) — uploaded PDFs, chapters, and exported EPUB/MP3s
 - `config` (`5Gi`, `/root`) — `~/.narratible_config.json` and `~/.narratible/voice_library`
-- `hf-cache` (`30Gi`, `/data/hf-cache`) — Hugging Face model weights (`HF_HOME`)
+- `hf-cache` (`30Gi`, `/data/hf-cache`) — Hugging Face model weights (`HF_HOME`) and the `cached_path` download root (`CACHED_PATH_CACHE_ROOT=/data/hf-cache/cached_path`), which `f5-tts` uses for its ~1.35 GB vocoder/checkpoint weights — these would otherwise land in the small `config` PVC via `~/.cache/cached_path`
 
 ## Quick Install
 

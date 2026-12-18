@@ -58,6 +58,12 @@ spec:
               value: {{ .Values.backend.uvicornAccessLog | quote }}
             - name: HF_HOME
               value: {{ .Values.backend.persistence.hfCache.mountPath | quote }}
+            # f5-tts downloads its vocoder/checkpoint weights through the
+            # `cached_path` package, which defaults to ~/.cache/cached_path
+            # (the small 5 GiB config PVC). Point it at the large hf-cache PVC
+            # instead so a ~1.35 GB download cannot fill the config volume.
+            - name: CACHED_PATH_CACHE_ROOT
+              value: {{ printf "%s/cached_path" .Values.backend.persistence.hfCache.mountPath | quote }}
             {{- if .Values.auth.enabled }}
             {{- $authSecretName := include "narratible.authSecretName" . }}
             - name: AUTH_MODE
