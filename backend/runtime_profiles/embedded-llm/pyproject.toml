@@ -3,10 +3,10 @@ name = "narratible-runtime-embedded-llm"
 version = "1.0.0"
 requires-python = "==3.12.*"
 dependencies = [
-    "accelerate==1.14.0",
+    "accelerate==1.16.0",
     "bitsandbytes==0.50.1",
     "torch==2.11.0",
-    "transformers @ git+https://github.com/huggingface/transformers.git@a530903e4e61784ca980bdbbca187f2b4db5ed59",
+    "transformers>=5.27.1",
 ]
 
 [tool.uv]
@@ -14,6 +14,7 @@ package = false
 environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
 required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
 override-dependencies = [
+    "setuptools>=84.1.0",
     "torch==2.11.0",
 ]
 
