@@ -124,6 +124,8 @@ python run.py                   # starts FastAPI on http://localhost:8000
 > .venv\Scripts\pip install -r requirements-chatterbox.txt  # optional
 > .venv\Scripts\pip install -r requirements-qwen3-tts.txt   # optional support packages
 > .venv\Scripts\pip install --no-deps -c constraints.txt "qwen-tts==0.1.1"
+> .venv\Scripts\pip install --upgrade -c constraints.txt "brotli==1.2.1" "certifi==2026.11.20" "pillow==13.0.0"
+> .venv\Scripts\pip uninstall -y orjson
 > .venv\Scripts\pip install --force-reinstall -c constraints.txt "torch==2.11.0" "torchaudio==2.11.0" --index-url https://download.pytorch.org/whl/cu128
 > ```
 
