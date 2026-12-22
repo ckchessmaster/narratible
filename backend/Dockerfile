@@ -40,12 +40,16 @@ RUN python -m pip install --no-cache-dir -r requirements.txt && \
     fi
 
 # Local voice engines. Chatterbox may replace PyTorch while resolving its
-# dependencies, so restore the CUDA 12.4 wheels selected for this image.
+# dependencies (and pulls gradio==6.8.0 / pillow<13 / orjson), so restore the
+# patched security pins, remove orphaned orjson, and restore the CUDA 12.4
+# wheels selected for this image.
 RUN python -m pip install --no-cache-dir -r requirements-gpu.txt && \
     python -m pip install --no-cache-dir -r requirements-chatterbox.txt && \
     python -m pip install --no-cache-dir -r requirements-qwen3-tts.txt && \
     python -m pip install --no-cache-dir --no-deps -c constraints.txt "qwen-tts==0.1.1" && \
-    python -m pip uninstall -y torchcodec && \
+    python -m pip install --no-cache-dir --upgrade -c constraints.txt \
+        "brotli==1.2.1" "certifi==2026.11.20" "pillow==13.0.0" && \
+    python -m pip uninstall -y torchcodec orjson && \
     python -m pip install --no-cache-dir --force-reinstall --no-deps -c constraints.txt \
         "triton==3.1.0" && \
     python -m pip install --no-cache-dir --force-reinstall --no-deps -c constraints.txt \

@@ -20,7 +20,7 @@
       "requires_cuda": true,
       "project_file": "kokoro/pyproject.toml",
       "lock_file": "kokoro/uv.lock",
-      "lock_sha256": "77d48fe56c8b11db0c6375fe89cc3ec5c0a4631fefda6a1a8a176fa1bb9c8726",
+      "lock_sha256": "a10dee560f212a3179ea37321ded4869d056bc616b6506d218649264eac84748",
       "model_download": "installer",
       "estimated_download_mb": 3100,
       "estimated_disk_mb": 6200
@@ -35,7 +35,7 @@
       "requires_cuda": true,
       "project_file": "f5-tts/pyproject.toml",
       "lock_file": "f5-tts/uv.lock",
-      "lock_sha256": "a6ffc83ca4634ae70b37e09a04a7b3a803831fcb05b36c1fe460fdf30e2d0854",
+      "lock_sha256": "353005d75df93260723cdade7a6abaf176033d9644e62802dcde829c562653a4",
       "model_download": "install",
       "estimated_download_mb": 3300,
       "estimated_disk_mb": 6800
@@ -50,7 +50,7 @@
       "requires_cuda": true,
       "project_file": "chatterbox/pyproject.toml",
       "lock_file": "chatterbox/uv.lock",
-      "lock_sha256": "65109bcc9488ddf6f9a50f08eac6b691698b41483b27e24f080d9e577f82d42c",
+      "lock_sha256": "33bf8f710b1bcafae6614ac26ce11899e9ce006016895c5764f0564228fa613e",
       "model_download": "install",
       "estimated_download_mb": 3500,
       "estimated_disk_mb": 7600
@@ -76,7 +76,7 @@
       "requires_cuda": true,
       "project_file": "embedded-llm/pyproject.toml",
       "lock_file": "embedded-llm/uv.lock",
-      "lock_sha256": "50ac62cbc211d7b43dd3d5e0c5a25cbfa7978c8afa5bea8e32dd02507549a788",
+      "lock_sha256": "e5400de77521a2d47b8ff66f081d97b248c8abd5ce6c41ae82bd77872c87cff3",
       "model_download": "on_demand",
       "estimated_download_mb": 3100,
       "estimated_disk_mb": 6200
