@@ -1,6 +1,6 @@
 # Locked from validated Linux/Python 3.11 and Windows/Python 3.12 environments
 # on 2026-08-24. Platform-specific packages use environment markers.
-accelerate==1.14.0
+accelerate==1.16.0
 addict==2.4.0
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.3
@@ -73,7 +73,7 @@ httpcore==1.0.9
 httpcore2==2.12.0
 httpx==0.28.1
 httpx2==2.12.0
-huggingface_hub==1.28.0
+huggingface_hub==2.8.0
 hydra-core==1.3.5
 idna==3.19
 iniconfig==2.3.0
@@ -214,7 +214,7 @@ torchcodec==0.16.0
 torchdiffeq==0.2.5
 torchvision==0.20.1; sys_platform == "linux"
 tqdm==4.70.0
-transformers @ git+https://github.com/huggingface/transformers.git@a530903e4e61784ca980bdbbca187f2b4db5ed59
+transformers==5.27.1
 transformers-stream-generator==0.0.5
 truststore==0.10.4
 triton==3.1.0; sys_platform == "linux" and platform_machine == "x86_64"

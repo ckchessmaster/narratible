@@ -44,6 +44,24 @@ def test_constraints_pins_patched_versions_and_excludes_orjson():
     assert _parse_version_tuple(pins["pillow"]) >= (13, 0, 0)
     assert _parse_version_tuple(pins["gradio"]) >= (6, 32, 0)
     assert _parse_version_tuple(pins["meteorjson"]) >= (3, 13, 0)
+    # CVE remediation pins (58-finding sweep)
+    assert _parse_version_tuple(pins["accelerate"]) >= (1, 16, 0)
+    assert _parse_version_tuple(pins["transformers"]) >= (5, 27, 1)
+    # transformers 5.27.x requires huggingface-hub >= 2.4
+    assert _parse_version_tuple(pins["huggingface-hub"]) >= (2, 4, 0)
+
+
+def test_no_git_pinned_transformers_anywhere_in_backend():
+    forbidden = "a530903e4e61784ca980bdbbca187f2b4db5ed59"
+    candidates = [
+        BACKEND_DIR / "constraints.txt",
+        *sorted(BACKEND_DIR.glob("requirements*.txt")),
+        *sorted(RUNTIME_PROFILES_DIR.glob("*/pyproject.toml")),
+    ]
+    for path in candidates:
+        assert forbidden not in path.read_text(encoding="utf-8"), (
+            f"{path} still pins the vulnerable transformers git commit"
+        )
 
 
 def test_dockerfile_restores_security_pins_and_uninstalls_orjson_after_chatterbox():
@@ -83,7 +101,22 @@ def test_runtime_profile_locks_exclude_orjson_and_pin_patched_versions():
 
         assert "orjson" not in packages
         assert packages["torch"]["version"] == "2.11.0+cu128"
-        assert _parse_version_tuple(packages["certifi"]["version"]) >= (2026, 10, 18)
+        # huggingface-hub 2.x (required by transformers 5.27.x) uses the
+        # httpx2/truststore stack, so embedded-llm no longer pulls certifi.
+        if "certifi" in packages:
+            assert _parse_version_tuple(packages["certifi"]["version"]) >= (2026, 10, 18)
+
+        # CVE remediation floors (58-finding sweep)
+        assert _parse_version_tuple(packages["transformers"]["version"]) >= (5, 27, 1)
+        assert _parse_version_tuple(packages["setuptools"]["version"]) >= (84, 1, 0)
+        assert _parse_version_tuple(packages["filelock"]["version"]) >= (4, 7, 0)
+        assert _parse_version_tuple(packages["safetensors"]["version"]) >= (0, 8, 0)
+        if profile == "chatterbox":
+            # CVE-2026-44513 / CVE-2026-45804 (trust_remote_code RCE bypass)
+            assert _parse_version_tuple(packages["diffusers"]["version"]) >= (0, 43, 0)
+        if profile in ("embedded-llm", "f5-tts"):
+            # CVE-2026-69112
+            assert _parse_version_tuple(packages["accelerate"]["version"]) >= (1, 16, 0)
 
         if profile in ("chatterbox", "f5-tts"):
             assert _parse_version_tuple(packages["brotli"]["version"]) >= (1, 2, 1)
