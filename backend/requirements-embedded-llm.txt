@@ -2,6 +2,11 @@
 
 # Optional source-checkout support. Packaged builds install this stack into a
 # managed CUDA runtime instead of freezing it into narratible.exe.
-transformers>=5.27.1
-accelerate==1.16.0
+# Transformers stays on 5.24.x to match constraints.txt: the shared Docker
+# image also installs requirements-gpu.txt, whose f5-tts -> cached-path
+# dependency caps huggingface-hub<2.0 (transformers>=5.25.0 needs hub>=2.4).
+transformers==5.24.1
+# accelerate 1.16.0 requires torch>=2.6.0; Linux runs torch 2.5.1 (CUDA 12.4).
+accelerate==1.16.0; sys_platform == "win32"
+accelerate==1.15.0; sys_platform == "linux"
 bitsandbytes==0.50.1

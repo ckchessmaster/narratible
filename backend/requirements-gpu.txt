@@ -1,7 +1,10 @@
 -c constraints.txt
 
-# Local voice engines. Transformers is pinned to a patched PyPI release.
+# Local voice engines. Transformers stays on 5.24.x: f5-tts's cached-path
+# dependency caps huggingface-hub<2.0, and transformers>=5.25.0 requires
+# hub>=2.4 (unresolvable with pip; the Windows runtime locks use uv
+# override-dependencies to run transformers 5.27.1).
 kokoro==0.9.4
 en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 f5-tts==1.1.22
-transformers>=5.27.1
+transformers==5.24.1
