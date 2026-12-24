@@ -19,8 +19,8 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
-      - projects_data:/app/projects   # persists all project files
-      - config_data:/root             # persists config and ~/.narratible/voice_library
+      - projects_data:/app/projects          # persists all project files
+      - config_data:/home/narratible         # persists config and ~/.narratible/voice_library (non-root user home)
     ports:
       - "8000:8000"   # optional — for direct API access / Swagger UI
     deploy:
@@ -41,7 +41,7 @@ services:
     environment:
       - NGINX_ACCESS_LOG=${NGINX_ACCESS_LOG:-0}
     ports:
-      - "80:80"
+      - "80:8080"    # nginx-unprivileged listens on 8080 (non-root UID 101)
     depends_on:
       - backend
 

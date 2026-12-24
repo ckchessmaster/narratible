@@ -32,8 +32,34 @@ Deploy **narratible** (FastAPI GPU backend + React/nginx frontend) on Kubernetes
 ### 2. Storage (Longhorn)
 The backend mounts three `ReadWriteOnce` PVCs (`strategy.type: Recreate` ensures clean volume detach/attach on updates):
 - `projects` (`20Gi`, `/app/projects`) — uploaded PDFs, chapters, and exported EPUB/MP3s
-- `config` (`5Gi`, `/root`) — `~/.narratible_config.json` and `~/.narratible/voice_library`
+- `config` (`5Gi`, `/home/narratible`) — `~/.narratible_config.json` and `~/.narratible/voice_library`
 - `hf-cache` (`30Gi`, `/data/hf-cache`) — Hugging Face model weights (`HF_HOME`) and the `cached_path` download root (`CACHED_PATH_CACHE_ROOT=/data/hf-cache/cached_path`), which `f5-tts` uses for its ~1.35 GB vocoder/checkpoint weights — these would otherwise land in the small `config` PVC via `~/.cache/cached_path`
+
+### 3. Security Contexts (non-root, read-only root filesystem)
+Both deployments run hardened by default (configurable via `backend.podSecurityContext` /
+`backend.securityContext` and the `frontend.*` equivalents in `values.yaml`):
+
+- **Backend** runs as `narratible` (UID/GID `10001`, created in the image with
+  `HOME=/home/narratible`). The pod sets `fsGroup: 10001` with
+  `fsGroupChangePolicy: OnRootMismatch`, so the kernel fixes volume ownership on
+  first mount without recursively walking the 30 GiB `hf-cache` on every restart.
+- **Frontend** runs the `nginxinc/nginx-unprivileged` image as UID/GID `101` and
+  listens on container port `8080`; the Service still exposes port `80`
+  (`targetPort: http`), so Ingresses and `kubectl port-forward svc/<release>-frontend 8080:80`
+  are unaffected.
+- Both containers set `runAsNonRoot: true`, `allowPrivilegeEscalation: false`,
+  `readOnlyRootFilesystem: true`, `capabilities: {drop: [ALL]}`, and
+  `seccompProfile: RuntimeDefault`. Writable scratch paths are provided by
+  `emptyDir` mounts (`/tmp` on the backend; `/tmp`, `/var/cache/nginx`,
+  `/var/run`, `/etc/nginx/conf.d` on the frontend) plus the PVCs.
+
+**Upgrading from a chart that mounted `config` at `/root`:** the PVC data is
+unchanged (the same volume now mounts at `/home/narratible`), but files created
+by the old root-owned container may keep `0:0` ownership. `fsGroup: 10001`
+re-groups them automatically; if you still see permission errors, run a one-time
+`chown -R 10001:10001` on the `config`, `projects`, and `hf-cache` volumes
+(e.g. from a temporary pod mounting them). The same applies to the
+`config_data` named volume in `docker-compose.yml`.
 
 ## Quick Install
 

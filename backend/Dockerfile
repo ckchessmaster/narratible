@@ -9,6 +9,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV NARRATIBLE_APP_VERSION=${APP_VERSION}
 ENV HF_HOME=/data/hf-cache
+# Non-root runtime user (created below). The backend resolves its config file
+# and voice library via Path.home(), so HOME must point at the writable
+# config volume mount (/home/narratible in the Helm chart).
+ENV HOME=/home/narratible
 
 WORKDIR /app
 
@@ -57,7 +61,14 @@ RUN python -m pip install --no-cache-dir -r requirements-gpu.txt && \
         --index-url https://download.pytorch.org/whl/cu124
 
 COPY . .
-RUN mkdir -p projects /data/hf-cache
+# Create the unprivileged runtime user (UID/GID 10001, matching the Helm
+# podSecurityContext) and grant it ownership of the writable data paths.
+RUN groupadd --gid 10001 narratible && \
+    useradd --uid 10001 --gid 10001 --create-home --home-dir /home/narratible \
+        --shell /usr/sbin/nologin narratible && \
+    mkdir -p projects /data/hf-cache && \
+    chown -R 10001:10001 /app/projects /data/hf-cache /home/narratible
 
 EXPOSE 8000
+USER 10001:10001
 CMD ["/bin/sh", "-c", "if [ \"${UVICORN_ACCESS_LOG:-0}\" = \"1\" ]; then exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000; else exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log; fi"]
