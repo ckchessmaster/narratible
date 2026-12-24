@@ -22,6 +22,10 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with .Values.backend.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if and .Values.backend.gpu.enabled .Values.backend.gpu.runtimeClassName }}
       runtimeClassName: {{ .Values.backend.gpu.runtimeClassName | quote }}
       {{- end }}
@@ -47,6 +51,10 @@ spec:
         - name: backend
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          {{- with .Values.backend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.backend.port }}
@@ -54,6 +62,18 @@ spec:
           env:
             - name: PYTHONUNBUFFERED
               value: "1"
+            # The backend resolves ~/.narratible_config.json and
+            # ~/.narratible/voice_library via Path.home(); point HOME at the
+            # writable config PVC mount so those land on persistent storage.
+            - name: HOME
+              value: {{ .Values.backend.persistence.config.mountPath | quote }}
+            # Runtime state (rotating logs, task snapshots, MCP tokens, engine
+            # manifest) resolves under NARRATIBLE_APP_DATA_DIR; the root
+            # filesystem is read-only and /app is root-owned, so keep runtime
+            # state on the writable config PVC (the same volume HOME points
+            # at) instead of crashing in configure_logging() at startup.
+            - name: NARRATIBLE_APP_DATA_DIR
+              value: {{ printf "%s/.narratible" .Values.backend.persistence.config.mountPath | quote }}
             - name: UVICORN_ACCESS_LOG
               value: {{ .Values.backend.uvicornAccessLog | quote }}
             - name: HF_HOME
@@ -151,6 +171,10 @@ spec:
               nvidia.com/gpu: {{ .Values.backend.gpu.count }}
               {{- end }}
           volumeMounts:
+            # Writable scratch space for tempfile.mkdtemp / triton / ML caches
+            # when readOnlyRootFilesystem is enabled.
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.backend.persistence.projects.enabled }}
             - name: projects
               mountPath: {{ .Values.backend.persistence.projects.mountPath }}
@@ -164,6 +188,8 @@ spec:
               mountPath: {{ .Values.backend.persistence.hfCache.mountPath }}
             {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
         {{- if .Values.backend.persistence.projects.enabled }}
         - name: projects
           persistentVolumeClaim:
