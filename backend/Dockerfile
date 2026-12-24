@@ -13,6 +13,11 @@ ENV HF_HOME=/data/hf-cache
 # and voice library via Path.home(), so HOME must point at the writable
 # config volume mount (/home/narratible in the Helm chart).
 ENV HOME=/home/narratible
+# Runtime state (rotating logs, task snapshots, MCP tokens, engine manifest)
+# resolves under NARRATIBLE_APP_DATA_DIR (see backend/app/runtime_state.py).
+# /app is root-owned and the hardened deployments run with a read-only root
+# filesystem, so keep runtime state in the writable home/config volume.
+ENV NARRATIBLE_APP_DATA_DIR=/home/narratible/.narratible
 
 WORKDIR /app
 
@@ -63,10 +68,13 @@ RUN python -m pip install --no-cache-dir -r requirements-gpu.txt && \
 COPY . .
 # Create the unprivileged runtime user (UID/GID 10001, matching the Helm
 # podSecurityContext) and grant it ownership of the writable data paths.
+# Pre-create the runtime-state directory so a fresh named volume
+# (docker-compose `config_data` at /home/narratible) is initialized with a
+# 10001-owned NARRATIBLE_APP_DATA_DIR instead of a root-owned one.
 RUN groupadd --gid 10001 narratible && \
     useradd --uid 10001 --gid 10001 --create-home --home-dir /home/narratible \
         --shell /usr/sbin/nologin narratible && \
-    mkdir -p projects /data/hf-cache && \
+    mkdir -p projects /data/hf-cache /home/narratible/.narratible && \
     chown -R 10001:10001 /app/projects /data/hf-cache /home/narratible
 
 EXPOSE 8000

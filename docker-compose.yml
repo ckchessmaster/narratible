@@ -16,6 +16,11 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - UVICORN_ACCESS_LOG=${UVICORN_ACCESS_LOG:-0}
+      # runtime_state.py resolves logs/runtime/MCP-token paths under this dir
+      # (matches the image default); the container runs as UID 10001 and /app
+      # is root-owned, so keep runtime state inside the writable config_data
+      # volume mounted at /home/narratible.
+      - NARRATIBLE_APP_DATA_DIR=/home/narratible/.narratible
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:

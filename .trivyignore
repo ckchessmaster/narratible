@@ -10,8 +10,9 @@
 KSV-0125
 
 # KSV-0020 / KSV-0021: runAsUser/runAsGroup > 10000.
-# The frontend runs nginxinc/nginx-unprivileged, whose standard non-root user
-# is UID/GID 101. The container is fully hardened otherwise (runAsNonRoot,
+# The backend chart pins its dedicated non-root user to UID/GID 10001, and the
+# frontend runs nginxinc/nginx-unprivileged, whose standard non-root user is
+# UID/GID 101. Both containers are fully hardened otherwise (runAsNonRoot,
 # no privilege escalation, read-only root filesystem, all capabilities dropped,
 # RuntimeDefault seccomp), so the >10000 recommendation does not apply here.
 KSV-0020

@@ -32,7 +32,7 @@ Deploy **narratible** (FastAPI GPU backend + React/nginx frontend) on Kubernetes
 ### 2. Storage (Longhorn)
 The backend mounts three `ReadWriteOnce` PVCs (`strategy.type: Recreate` ensures clean volume detach/attach on updates):
 - `projects` (`20Gi`, `/app/projects`) — uploaded PDFs, chapters, and exported EPUB/MP3s
-- `config` (`5Gi`, `/home/narratible`) — `~/.narratible_config.json` and `~/.narratible/voice_library`
+- `config` (`5Gi`, `/home/narratible`) — `~/.narratible_config.json`, `~/.narratible/voice_library`, and the backend runtime state (`NARRATIBLE_APP_DATA_DIR=<config mountPath>/.narratible`: rotating logs, task snapshots, MCP tokens, engine manifest)
 - `hf-cache` (`30Gi`, `/data/hf-cache`) — Hugging Face model weights (`HF_HOME`) and the `cached_path` download root (`CACHED_PATH_CACHE_ROOT=/data/hf-cache/cached_path`), which `f5-tts` uses for its ~1.35 GB vocoder/checkpoint weights — these would otherwise land in the small `config` PVC via `~/.cache/cached_path`
 
 ### 3. Security Contexts (non-root, read-only root filesystem)
@@ -43,6 +43,11 @@ Both deployments run hardened by default (configurable via `backend.podSecurityC
   `HOME=/home/narratible`). The pod sets `fsGroup: 10001` with
   `fsGroupChangePolicy: OnRootMismatch`, so the kernel fixes volume ownership on
   first mount without recursively walking the 30 GiB `hf-cache` on every restart.
+  `NARRATIBLE_APP_DATA_DIR` points the backend's runtime state (logs, task
+  snapshots, MCP tokens, engine manifest) at `<config mountPath>/.narratible`
+  on the writable config PVC — the root filesystem is read-only and `/app` is
+  root-owned, so the `/app/logs` + `/app/runtime` fallback would crash
+  `configure_logging()` at startup.
 - **Frontend** runs the `nginxinc/nginx-unprivileged` image as UID/GID `101` and
   listens on container port `8080`; the Service still exposes port `80`
   (`targetPort: http`), so Ingresses and `kubectl port-forward svc/<release>-frontend 8080:80`

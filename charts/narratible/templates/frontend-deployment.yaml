@@ -38,9 +38,6 @@ spec:
       {{- end }}
       containers:
         - name: frontend
-          # trivy:ignore:KSV-0125 The registry is parameterized for reuse; the
-          # chart default is ghcr.io/ckchessmaster (this project's trusted
-          # private registry, see charts/narratible/values.yaml).
           image: "{{ .Values.frontend.image.repository }}:{{ .Values.frontend.image.tag }}"
           imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
           {{- with .Values.frontend.securityContext }}
