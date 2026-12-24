@@ -34,11 +34,14 @@ def _write_catalog(
         lock_path = path.parent / "kokoro" / "uv.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_text = 'version = "2.11.0+cu128"\n'
-        lock_path.write_text(lock_text, encoding="utf-8")
+        # write_bytes + hash the on-disk bytes: Path.write_text would translate
+        # \n -> \r\n on Windows, desyncing the file from the lock_sha256 that
+        # runtime_engines.load_runtime_catalog() verifies against read_bytes().
+        lock_path.write_bytes(lock_text.encode("utf-8"))
         profile["verify_module"] = verify_module
         profile["lock_file"] = "kokoro/uv.lock"
         profile["lock_sha256"] = runtime_engines.hashlib.sha256(
-            lock_text.encode("utf-8")
+            lock_path.read_bytes()
         ).hexdigest()
     path.write_text(
         json.dumps(
