@@ -79,4 +79,10 @@ RUN groupadd --gid 10001 narratible && \
 
 EXPOSE 8000
 USER 10001:10001
+# Docker HEALTHCHECK for standalone `docker run` / docker-compose (Kubernetes
+# ignores it; the chart's startup/readiness/liveness probes on /api/health
+# remain authoritative there). 127.0.0.1 avoids an IPv6 loopback mismatch;
+# --start-period=120s matches the Helm startupProbe budget (5s x 24).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
 CMD ["/bin/sh", "-c", "if [ \"${UVICORN_ACCESS_LOG:-0}\" = \"1\" ]; then exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000; else exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log; fi"]

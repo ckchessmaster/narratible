@@ -48,7 +48,8 @@ Both deployments run hardened by default (configurable via `backend.podSecurityC
   on the writable config PVC — the root filesystem is read-only and `/app` is
   root-owned, so the `/app/logs` + `/app/runtime` fallback would crash
   `configure_logging()` at startup.
-- **Frontend** runs the `nginxinc/nginx-unprivileged` image as UID/GID `101` and
+- **Frontend** runs the `nginxinc/nginx-unprivileged` image as UID/GID `10002`
+  (a dedicated `narratible` system user created in the image) and
   listens on container port `8080`; the Service still exposes port `80`
   (`targetPort: http`), so Ingresses and `kubectl port-forward svc/<release>-frontend 8080:80`
   are unaffected.
