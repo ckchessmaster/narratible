@@ -46,7 +46,7 @@ services:
     environment:
       - NGINX_ACCESS_LOG=${NGINX_ACCESS_LOG:-0}
     ports:
-      - "80:8080"    # nginx-unprivileged listens on 8080 (non-root UID 101)
+      - "80:8080"    # frontend image listens on 8080 (non-root UID/GID 10002)
     depends_on:
       - backend
 
